@@ -50,7 +50,7 @@ test('firestore.rules enforces Eight Pillars security guards and avoids anti-pat
   assert.ok(rulesText.includes("rules_version = '2';"));
   assert.ok(rulesText.includes('match /{document=**} {\n      allow read, write: if false;\n    }'));
   assert.ok(rulesText.includes('request.auth.token.email_verified == true'));
-  assert.ok(rulesText.includes("f4llingb3hind527@gmail.com"));
+  assert.ok(rulesText.includes("vonhatnguyenhuong@gmail.com"));
   assert.ok(!rulesText.includes('allow read: if true'));
   assert.ok(!rulesText.includes('allow write: if true'));
   assert.ok(!rulesText.includes('allow read: if isSignedIn()'));

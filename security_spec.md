@@ -1,7 +1,7 @@
 # Security Specification (`security_spec.md`)
 
 ## Phase 0: Data Invariants
-1. **Master Admin Identity**: Only verified Google users (`request.auth.token.email_verified == true`) matching the runtime owner email `f4llingb3hind527@gmail.com` or possessing a trusted `/admins/{uid}` grant can modify global storefront configuration (`aquariumConfig/main`), playlists (`playlists/webMusic`), characters, scenarios, character notes, approve/delete artworks, or delete/moderate idea submissions.
+1. **Master Admin Identity**: Only verified Google users (`request.auth.token.email_verified == true`) matching the runtime owner email `vonhatnguyenhuong@gmail.com` or possessing a trusted `/admins/{uid}` grant can modify global storefront configuration (`aquariumConfig/main`), playlists (`playlists/webMusic`), characters, scenarios, character notes, approve/delete artworks, or delete/moderate idea submissions.
 2. **No Unauthenticated Writes & Verified Emails Only**: Every Firestore write requires `request.auth != null` and `request.auth.token.email_verified == true`.
 3. **Self-Assigned Role Prevention**: Users creating `/users/{userId}` can only assign `role == 'member'` and cannot alter `uid`, `email`, `role`, or `createdAt` after creation.
 4. **Path ID Poisoning Guard**: Every single-document operation (`get`, `create`, `update`, `delete`) enforces `isValidId(id)` (`^[a-zA-Z0-9_\-]+$`, max 128 chars) and requires payload `id == docId` where applicable.
@@ -11,7 +11,7 @@
 8. **1-Like-Per-User Atomic Receipts & Admin-Only Idea Comments**: Verified members may toggle `likes` on `/characters/{characterId}` and `/submittedIdeas/{ideaId}` by `+1` or `-1` only inside an atomic batch that creates or deletes `/likes/{request.auth.uid}`; only Admins (`isAdmin()`) may write or update `adminComments`.
 
 ## The "Dirty Dozen" Adversarial Payloads (Must All Return PERMISSION_DENIED)
-1. **Unverified Email Admin Spoof**: `auth = { uid: 'x1', token: { email: 'f4llingb3hind527@gmail.com', email_verified: false } }` writing `/aquariumConfig/main`.
+1. **Unverified Email Admin Spoof**: `auth = { uid: 'x1', token: { email: 'vonhatnguyenhuong@gmail.com', email_verified: false } }` writing `/aquariumConfig/main`.
 2. **Self-Assigned Admin Role in `/users/{uid}`**: Creating `/users/u1` with `{ uid: 'u1', role: 'admin', ... }`.
 3. **Ghost Field ("Shadow Update") on Character**: Updating `/characters/c1` with `{ ..., isVerified: true }` or unexpected extra keys.
 4. **Oversized ID Poisoning**: Creating `/characters/${'a'.repeat(300)}` or ID containing `/` or spaces.

@@ -42,7 +42,7 @@ service cloud.firestore {
 
     // Pure token check (safe inside allow list — zero DB reads)
     function isBootstrapAdmin() {
-      return isEmailVerified() && request.auth.token.email == 'f4llingb3hind527@gmail.com';
+      return isEmailVerified() && request.auth.token.email == 'vonhatnguyenhuong@gmail.com';
     }
 
     // Full admin check for single-document operations and writes

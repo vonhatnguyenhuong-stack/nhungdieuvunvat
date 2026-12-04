@@ -16,7 +16,7 @@ export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-export const FIREBASE_ADMIN_EMAIL = 'f4llingb3hind527@gmail.com';
+export const FIREBASE_ADMIN_EMAIL = 'vonhatnguyenhuong@gmail.com';
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const FIREBASE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
 

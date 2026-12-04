@@ -141,6 +141,7 @@ import {
   getSyncStatusLabel,
 } from './utils/cloudSync';
 import {
+  FIREBASE_ADMIN_EMAIL,
   formatFirebaseAuthErrorVi,
   isFirebaseAdminUser,
   parseFirestoreErrorMessage,
@@ -1257,7 +1258,7 @@ export default function App() {
             'Firestore đang vượt hạn mức miễn phí (Quota exceeded) — dữ liệu vẫn giữ an toàn trên máy.';
         } else if (parsed.isPermissionDenied) {
           friendlyError =
-            'Thiếu quyền ghi Firestore — hãy kiểm tra tài khoản Google Admin (f4llingb3hind527@gmail.com) và thử lại.';
+            `Thiếu quyền ghi Firestore — hãy kiểm tra tài khoản Google Admin (${FIREBASE_ADMIN_EMAIL}) và thử lại.`;
         }
         setSyncStatus((prev) => ({
           ...prev,
@@ -1698,7 +1699,7 @@ export default function App() {
           const errMsg = parsed.isQuotaExceeded
             ? 'Firestore đang vượt hạn mức (Quota exceeded) — đã giữ bản cục bộ.'
             : parsed.isPermissionDenied
-            ? 'Thiếu quyền ghi Firestore — hãy kiểm tra tài khoản Google Admin (f4llingb3hind527@gmail.com).'
+            ? `Thiếu quyền ghi Firestore — hãy kiểm tra tài khoản Google Admin (${FIREBASE_ADMIN_EMAIL}).`
             : 'Lưu Cloud chưa thành công — đã giữ bản cục bộ.';
           setSyncStatus((prev) => ({
             ...prev,
@@ -1888,7 +1889,7 @@ export default function App() {
         });
       } else {
         setFirebaseAuthError(
-          `Tài khoản ${user.email || ''} đã kết nối nhưng không có quyền Admin Firebase (cần f4llingb3hind527@gmail.com).`
+          `Tài khoản ${user.email || ''} đã kết nối nhưng không có quyền Admin Firebase (cần ${FIREBASE_ADMIN_EMAIL}).`
         );
         setSyncBannerNotice(null);
       }

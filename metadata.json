@@ -1,0 +1,8 @@
+{
+  "name": "những điều vụn vặt",
+  "description": "An elegant, royal blue-themed sanctuary for character archiving, immersive storytelling, curated music, and artistic community sharing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

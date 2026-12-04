@@ -1,0 +1,658 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --candy-cream: #FFFDF9;
+    --candy-blush: #FFF5F7;
+    --choco-dark: #5C3A2E;
+    --choco-mid: #7A4B3A;
+    --candy-pink: #FF9EC7;
+    --candy-pink-soft: #FFB6D9;
+    --candy-mint: #A8E6CF;
+    --candy-mint-deep: #8CE0C3;
+    --candy-sky: #9EC5FE;
+    --candy-sky-soft: #A6D1FF;
+    --candy-butter: #FFE885;
+    --candy-grape: #D5B3FF;
+  }
+
+  body {
+    font-family: 'Nunito', 'Quicksand', system-ui, -apple-system, sans-serif;
+    background-color: #EBF7FD;
+    color: #5C3A2E;
+    margin: 0;
+    padding: 0;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    user-select: none;
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea,
+  [role="button"] {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+/* Kawaii Pastel Typography System */
+.font-display,
+.font-editorial {
+  font-family: 'Baloo 2', 'Nunito', cursive, sans-serif;
+}
+
+.font-handwriting,
+.font-vintage {
+  font-family: 'Mali', 'Nunito', cursive, sans-serif;
+}
+
+.font-ballet {
+  font-family: 'Ballet', 'Mali', cursive, serif;
+}
+
+.font-calligraphy {
+  font-family: 'Corinthia', 'WindSong', 'Mali', cursive;
+}
+
+.font-pony {
+  font-family: 'Srisakdi', 'Charm', 'Mali', cursive;
+}
+
+.font-wiiiish {
+  font-family: 'Pacifico', 'Srisakdi', 'Mali', cursive;
+}
+
+.font-lace-script {
+  font-family: 'Dancing Script', 'Charm', 'Mali', cursive;
+}
+
+.font-robin-vera {
+  font-family: 'Robin Vera', 'Pacifico', 'Mali', cursive;
+  font-weight: 400;
+}
+
+.font-sans-clean,
+.font-clean,
+.font-body {
+  font-family: 'Nunito', system-ui, -apple-system, sans-serif;
+}
+
+/* -------------------------------------------------------------------------- */
+/* LINELESS SURFACES & BACKGROUNDS (BLUE STRIPES + MICRO DOTS, NO PINK BG)    */
+/* -------------------------------------------------------------------------- */
+
+/* Outer & Main Web Wallpaper: Sky-Blue Vertical Stripes + Cream Dotted Columns (matches IMG_0062) */
+.bg-blue-stripes-dots,
+.bg-candy-stripes {
+  background-color: #DFF2FA;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='48' viewBox='0 0 64 48'%3E%3Crect width='32' height='48' fill='%23DDF1FA'/%3E%3Crect x='32' width='32' height='48' fill='%23FFFDF7'/%3E%3Cg fill='%23EAD2DB' opacity='0.88'%3E%3Ccircle cx='48' cy='8' r='2.1'/%3E%3Ccircle cx='48' cy='24' r='2.1'/%3E%3Ccircle cx='48' cy='40' r='2.1'/%3E%3C/g%3E%3C/svg%3E");
+  background-size: 64px 48px;
+}
+
+/* Inner Window Wallpaper: Soft Butter-Cream with thin vertical aqua-blue lines & pastel stars (no pink wash) */
+.bg-striped-stars,
+.bg-grid-paper {
+  background-color: #FAFEFF;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Crect width='180' height='180' fill='%23FAFEFF'/%3E%3Cg stroke='%23BCE3F5' stroke-width='1.1' fill='none' opacity='0.85'%3E%3Cpath d='M15 0 Q16.2 45 14.5 90 T15.2 180'/%3E%3Cpath d='M45 0 Q43.8 50 45.4 100 T44.8 180'/%3E%3Cpath d='M75 0 Q76 40 74.4 95 T75.3 180'/%3E%3Cpath d='M105 0 Q104 45 105.5 90 T104.7 180'/%3E%3Cpath d='M135 0 Q136.2 55 134.6 110 T135.2 180'/%3E%3Cpath d='M165 0 Q163.9 42 165.4 96 T164.8 180'/%3E%3C/g%3E%3Cg%3E%3Cpolygon points='28,16 29.7,20.8 34.8,20.9 30.7,24 32.2,28.9 28,26 23.8,28.9 25.3,24 21.2,20.9 26.3,20.8' fill='%23BBE275' transform='rotate(-8 28 22)'/%3E%3Cpolygon points='92,12 93.6,16.5 98.4,16.6 94.5,19.5 96,24.1 92,21.3 88,24.1 89.5,19.5 85.6,16.6 90.4,16.5' fill='%238ED4EE' transform='rotate(10 92 18)'/%3E%3Cpolygon points='150,24 151.6,28.5 156.4,28.6 152.5,31.5 154,36.1 150,33.3 146,36.1 147.5,31.5 143.6,28.6 148.4,28.5' fill='%23FFE48F' transform='rotate(-12 150 30)'/%3E%3Cpolygon points='58,46 59.6,50.5 64.4,50.6 60.5,53.5 62,58.1 58,55.3 54,58.1 55.5,53.5 51.6,50.6 56.4,50.5' fill='%23A6D1FF' transform='rotate(14 58 52)'/%3E%3Cpolygon points='122,60 123.7,64.8 128.8,64.9 124.7,68 126.2,72.9 122,70 117.8,72.9 119.3,68 115.2,64.9 120.3,64.8' fill='%23FFCA85' transform='rotate(-6 122 66)'/%3E%3Cpolygon points='18,92 19.6,96.5 24.4,96.6 20.5,99.5 22,104.1 18,101.3 14,104.1 15.5,99.5 11.6,96.6 16.4,96.5' fill='%238ED4EE' transform='rotate(12 18 98)'/%3E%3Cpolygon points='84,86 85.5,90.2 90,90.3 86.4,93 87.8,97.3 84,94.6 80.2,97.3 81.6,93 78,90.3 82.5,90.2' fill='%23BBE275' transform='rotate(-14 84 91)'/%3E%3Cpolygon points='156,98 157.6,102.5 162.4,102.6 158.5,105.5 160,110.1 156,107.3 152,110.1 153.5,105.5 149.6,102.6 154.4,102.5' fill='%23FFE48F' transform='rotate(7 156 104)'/%3E%3Cpolygon points='44,126 45.7,130.8 50.8,130.9 46.7,134 48.2,138.9 44,136 39.8,138.9 41.3,134 37.2,130.9 42.3,130.8' fill='%239ED8F5' transform='rotate(-9 44 132)'/%3E%3Cpolygon points='110,132 111.6,136.5 116.4,136.6 112.5,139.5 114,144.1 110,141.3 106,144.1 107.5,139.5 103.6,136.6 108.4,136.5' fill='%23FFE48F' transform='rotate(15 110 138)'/%3E%3Cpolygon points='140,152 141.5,156.2 146,156.3 142.4,159 143.8,163.3 140,160.6 136.2,163.3 137.6,159 134,156.3 138.5,156.2' fill='%23BBE275' transform='rotate(-5 140 157)'/%3E%3Cpolygon points='72,158 73.6,162.5 78.4,162.6 74.5,165.5 76,170.1 72,167.3 68,170.1 69.5,165.5 65.6,162.6 70.4,162.5' fill='%23A6D1FF' transform='rotate(8 72 164)'/%3E%3C/g%3E%3C/svg%3E");
+  background-size: 180px 180px;
+}
+
+/* Soft notebook ruled lines for Sth about char & Story cards (no harsh outline) */
+.bg-notebook-lines {
+  background-color: #FFFDF9;
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent,
+    transparent 27px,
+    rgba(166, 209, 255, 0.34) 27px,
+    rgba(166, 209, 255, 0.34) 28px
+  );
+}
+
+/* Reusable Lineless Soft Elevation Shadows */
+.lineless-window {
+  box-shadow:
+    0 20px 46px -12px rgba(92, 58, 46, 0.14),
+    0 6px 20px -4px rgba(132, 198, 232, 0.28);
+}
+
+.lineless-card {
+  box-shadow:
+    0 10px 26px -8px rgba(92, 58, 46, 0.12),
+    0 3px 10px -2px rgba(132, 198, 232, 0.16);
+}
+
+.lineless-btn {
+  box-shadow:
+    0 4px 12px -2px rgba(92, 58, 46, 0.11),
+    inset 0 1px 0 rgba(255, 255, 255, 0.78);
+}
+
+/* -------------------------------------------------------------------------- */
+/* LINELESS KAWAII FOLDER PATTERNS                                            */
+/* -------------------------------------------------------------------------- */
+
+/* 1. Apple Slice Polka (Strawberry pink with white dots, cream flesh inside) */
+.pattern-apple-polka {
+  background-color: #EB749D;
+  background-image:
+    radial-gradient(#FFFDF9 22%, transparent 25%),
+    radial-gradient(#FFFDF9 22%, transparent 25%);
+  background-position: 0 0, 9px 9px;
+  background-size: 18px 18px;
+}
+
+/* 2. Buttercream Yellow with Staggered Warm-Gray Dots */
+.pattern-butter-gray-dots {
+  background-color: #FCF3C7;
+  background-image:
+    radial-gradient(#928883 18%, transparent 21%),
+    radial-gradient(#928883 18%, transparent 21%);
+  background-position: 0 0, 11px 11px;
+  background-size: 22px 22px;
+}
+
+/* 3. Lime-Mint with Staggered Crisp 5-Point Strawberry Pink Stars */
+.pattern-mint-pink-stars {
+  background-color: #CAF057;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='36' height='36' viewBox='0 0 36 36'%3E%3Cpolygon points='9,3 10.6,7.4 15.2,7.5 11.5,10.3 12.9,14.8 9,12.1 5.1,14.8 6.5,10.3 2.8,7.5 7.4,7.4' fill='%23EA5880'/%3E%3Cpolygon points='27,21 28.6,25.4 33.2,25.5 29.5,28.3 30.9,32.8 27,30.1 23.1,32.8 24.5,28.3 20.8,25.5 25.4,25.4' fill='%23EA5880'/%3E%3C/svg%3E");
+  background-size: 32px 32px;
+}
+
+/* 4. Periwinkle Blue & Buttercream Vertical Stripes with Slate Pinstripes */
+.pattern-sky-butter-stripes {
+  background-color: #FAECBA;
+  background-image: repeating-linear-gradient(
+    90deg,
+    #B2C4DF 0px,
+    #B2C4DF 10px,
+    #FAECBA 10px,
+    #FAECBA 14px,
+    #6F81A1 14px,
+    #6F81A1 15.5px,
+    #FAECBA 15.5px,
+    #FAECBA 21px
+  );
+}
+
+/* 5. Pure Crisp White Envelope with Pale Blush Heart (Góp Idea) */
+.pattern-envelope-heart {
+  background-color: #FFFFFF;
+}
+
+/* 6. Soft Blush-Cream Open-Mouthed Monster Folder (Sth About Char) */
+.pattern-monster-mouth {
+  background-color: #FCF5F5;
+}
+
+/* Legacy patterns preserved for safety */
+.pattern-confetti-cream {
+  background-color: #FFFBF4;
+  background-image:
+    radial-gradient(#9EC5FE 22%, transparent 25%),
+    radial-gradient(#A8E6CF 22%, transparent 25%),
+    radial-gradient(#FFE885 22%, transparent 25%);
+  background-position: 0 0, 12px 12px, 6px 20px;
+  background-size: 26px 26px;
+}
+
+.pattern-choco-dots {
+  background-color: #70493B;
+  background-image:
+    radial-gradient(#FF9EC7 22%, transparent 25%),
+    radial-gradient(#A8E6CF 22%, transparent 25%);
+  background-position: 0 0, 12px 12px;
+  background-size: 24px 24px;
+}
+
+/* 7. Secret Sky-Mint-Butter Stripes (Lineless 7th pending art folder) */
+.pattern-secret-stripes {
+  background-color: #FFFDF9;
+  background-image: repeating-linear-gradient(
+    90deg,
+    #AED5F5 0px,
+    #AED5F5 10px,
+    #FFFDF9 10px,
+    #FFFDF9 14px,
+    #A8E6CF 14px,
+    #A8E6CF 24px,
+    #FFE885 24px,
+    #FFE885 32px
+  );
+}
+
+/* 8. Pastel Sage Green with 8-Pointed Cream-Yellow Stars (Partners Folder) */
+.pattern-sage-eight-stars {
+  background-color: #AAD9A7;
+}
+
+/* -------------------------------------------------------------------------- */
+/* VINTAGE COTTAGE / PASTEL STATIONERY SURFACES (LEADERBOARD)                 */
+/* -------------------------------------------------------------------------- */
+
+.cottage-grid-paper {
+  background-color: #FFFDF8;
+  background-image:
+    linear-gradient(to right, rgba(235, 198, 208, 0.24) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(235, 198, 208, 0.24) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.most-loved-ocean-bg {
+  background-color: #A8D6FF;
+}
+
+.cottage-doily-frame {
+  filter: drop-shadow(0 5px 12px rgba(74, 128, 184, 0.16));
+}
+
+.cottage-doily-frame:hover {
+  filter: drop-shadow(0 9px 18px rgba(74, 128, 184, 0.24));
+}
+
+.cottage-gingham-butter {
+  background-color: #FFF9E2;
+  background-image:
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 224, 128, 0.45) 0px,
+      rgba(255, 224, 128, 0.45) 12px,
+      transparent 12px,
+      transparent 24px
+    ),
+    repeating-linear-gradient(
+      0deg,
+      rgba(255, 224, 128, 0.45) 0px,
+      rgba(255, 224, 128, 0.45) 12px,
+      transparent 12px,
+      transparent 24px
+    );
+}
+
+.cottage-gingham-blue {
+  background-color: #F2F8FF;
+  background-image:
+    repeating-linear-gradient(
+      90deg,
+      rgba(166, 209, 255, 0.36) 0px,
+      rgba(166, 209, 255, 0.36) 12px,
+      transparent 12px,
+      transparent 24px
+    ),
+    repeating-linear-gradient(
+      0deg,
+      rgba(166, 209, 255, 0.36) 0px,
+      rgba(166, 209, 255, 0.36) 12px,
+      transparent 12px,
+      transparent 24px
+    );
+}
+
+.cottage-gingham-pink {
+  background-color: #FFF3F7;
+  background-image:
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 182, 217, 0.36) 0px,
+      rgba(255, 182, 217, 0.36) 12px,
+      transparent 12px,
+      transparent 24px
+    ),
+    repeating-linear-gradient(
+      0deg,
+      rgba(255, 182, 217, 0.36) 0px,
+      rgba(255, 182, 217, 0.36) 12px,
+      transparent 12px,
+      transparent 24px
+    );
+}
+
+/* -------------------------------------------------------------------------- */
+/* FOLDER OPEN / EXPAND / CLOSE & MICRO-INTERACTIONS                          */
+/* -------------------------------------------------------------------------- */
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-in {
+  animation: fadeIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes bannerFadeIn {
+  from {
+    opacity: 0.2;
+    transform: scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-banner-fade {
+  animation: bannerFadeIn 0.42s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes folderHopTrigger {
+  0% {
+    transform: scale(1) translateY(0);
+  }
+  45% {
+    transform: scale(0.95, 1.04) translateY(1px);
+  }
+  100% {
+    transform: scale(1.08) translateY(-8px);
+    opacity: 1;
+  }
+}
+
+.animate-folder-hop {
+  animation: folderHopTrigger 0.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes folderZoomExpand {
+  0% {
+    opacity: 0.2;
+    transform: scale(0.88) translateY(14px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.animate-folder-expand {
+  transform-origin: center center;
+  animation: folderZoomExpand 0.26s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes folderZoomCollapse {
+  0% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  100% {
+    opacity: 0.15;
+    transform: scale(0.9) translateY(10px);
+  }
+}
+
+.animate-folder-collapse {
+  transform-origin: center center;
+  animation: folderZoomCollapse 0.16s cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+@keyframes candyWiggle {
+  0%, 100% { transform: rotate(0deg) scale(1); }
+  20% { transform: rotate(-5deg) scale(1.04); }
+  40% { transform: rotate(5deg) scale(1.05); }
+  60% { transform: rotate(-4deg) scale(1.03); }
+  80% { transform: rotate(3deg) scale(1.02); }
+}
+
+.animate-candy-wiggle {
+  animation: candyWiggle 0.4s ease-in-out;
+}
+
+@keyframes marquee {
+  0% {
+    transform: translate3d(100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(-100%, 0, 0);
+  }
+}
+
+.animate-marquee {
+  display: inline-block;
+  width: max-content;
+  flex-shrink: 0;
+  white-space: nowrap;
+  will-change: transform;
+  animation: marquee 18s linear infinite;
+}
+
+@keyframes marqueeTicker {
+  0% {
+    transform: translate3d(0%, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.animate-marquee-track {
+  display: inline-flex;
+  align-items: center;
+  width: max-content;
+  flex-shrink: 0;
+  white-space: nowrap;
+  will-change: transform;
+  animation: marqueeTicker 20s linear infinite;
+}
+
+@keyframes heartPop {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.32);
+  }
+  75% {
+    transform: scale(0.92);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.animate-heart-pop {
+  animation: heartPop 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes floatSlow {
+  0%, 100% {
+    transform: translateY(0px) rotate(0deg);
+    opacity: 0.25;
+  }
+  50% {
+    transform: translateY(-16px) rotate(12deg);
+    opacity: 0.75;
+  }
+}
+
+@keyframes synchronizedSwayLetter {
+  0% {
+    transform: rotate(-3.8deg) translate3d(-3.5px, 0, 0);
+  }
+  50% {
+    transform: rotate(3.8deg) translate3d(3.5px, 0, 0);
+  }
+  100% {
+    transform: rotate(-3.8deg) translate3d(-3.5px, 0, 0);
+  }
+}
+
+@keyframes synchronizedSwayFlowers {
+  0% {
+    transform: rotate(-3.2deg) translate3d(-2.5px, 0, 0);
+  }
+  50% {
+    transform: rotate(3.2deg) translate3d(2.5px, 0, 0);
+  }
+  100% {
+    transform: rotate(-3.2deg) translate3d(-2.5px, 0, 0);
+  }
+}
+
+.animate-letter-sway {
+  animation: synchronizedSwayLetter 3.4s ease-in-out infinite;
+  transform-origin: 50% 60%;
+  will-change: transform;
+}
+
+.animate-flower-sway-gentle {
+  animation: synchronizedSwayFlowers 3.4s ease-in-out infinite;
+  transform-origin: 50% 60%;
+  will-change: transform;
+}
+
+@keyframes petalDrift1 {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(0.85);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.85;
+  }
+  80% {
+    opacity: 0.75;
+  }
+  100% {
+    transform: translate3d(45px, 140px, 0) rotate(65deg) scale(1.05);
+    opacity: 0;
+  }
+}
+
+@keyframes petalDrift2 {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(0.9);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.8;
+  }
+  75% {
+    opacity: 0.7;
+  }
+  100% {
+    transform: translate3d(-35px, 130px, 0) rotate(-60deg) scale(1);
+    opacity: 0;
+  }
+}
+
+@keyframes petalDrift3 {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(0.75);
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.9;
+  }
+  80% {
+    opacity: 0.65;
+  }
+  100% {
+    transform: translate3d(25px, 150px, 0) rotate(90deg) scale(1.1);
+    opacity: 0;
+  }
+}
+
+@keyframes shellClickPop {
+  0% {
+    transform: translate(-50%, -50%) scale(0.7);
+    opacity: 1;
+  }
+  50% {
+    transform: translate(-50%, -85%) scale(1.2);
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate(-50%, -140%) scale(1.05);
+    opacity: 0;
+  }
+}
+
+.animate-shell-pop {
+  animation: shellClickPop 0.85s cubic-bezier(0.2, 0.8, 0.3, 1) forwards;
+}
+
+@keyframes spinCdSlow {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-cd-spin {
+  transform-origin: center center;
+  will-change: transform;
+  animation: spinCdSlow 14s linear infinite;
+}
+
+.animate-cd-spin:hover {
+  animation-duration: 7s;
+}
+
+@media (max-width: 767px) {
+  .lineless-window {
+    box-shadow: 0 10px 24px -8px rgba(92, 58, 46, 0.14);
+  }
+
+  .lineless-card {
+    box-shadow: 0 6px 14px -4px rgba(92, 58, 46, 0.10);
+  }
+
+  .lineless-btn {
+    box-shadow: 0 3px 8px -2px rgba(92, 58, 46, 0.10);
+  }
+
+  .animate-marquee {
+    animation-duration: 24s;
+  }
+
+  .animate-marquee-track {
+    animation-duration: 24s;
+  }
+
+  .animate-letter-sway,
+  .animate-flower-sway-gentle {
+    animation: none !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-folder-hop,
+  .animate-folder-expand,
+  .animate-folder-collapse,
+  .animate-candy-wiggle,
+  .animate-banner-fade,
+  .animate-letter-sway,
+  .animate-flower-sway-gentle,
+  .animate-fade-in {
+    animation: none !important;
+  }
+}
+
+/* Soft pastel sky-blue scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(207, 232, 249, 0.55);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(122, 75, 58, 0.25);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(116, 185, 232, 0.85);
+}
+

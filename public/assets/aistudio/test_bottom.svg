@@ -1,0 +1,34 @@
+
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 125" preserveAspectRatio="none" class="w-full h-full">
+  <g fill="none" stroke="#789CC5" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
+    <g id="bottom-left">
+      <!-- Corner Sweeping Horn / Terminal Flourish (x=68, y=10) -->
+      <path d="M 68 0 C 60 28, 52 62, 68 85 C 84 105, 114 103, 124 80 C 130 65, 122 52, 108 55 C 99 60, 97 72, 110 77" />
+      <path d="M 76 0 C 70 28, 64 60, 80 80 C 90 92, 108 90, 116 75" />
+      <!-- Horn leaves & buds -->
+      <path d="M 58 42 C 45 35, 32 44, 36 54 C 47 58, 56 52, 58 42 Z" fill="rgba(184, 213, 240, 0.1)" />
+      <path d="M 90 100 C 98 112, 112 113, 117 104 C 110 96, 98 94, 90 100 Z" fill="rgba(184, 213, 240, 0.1)" />
+      
+      <!-- Connecting branch towards central cartouche -->
+      <path d="M 124 80 C 150 95, 185 96, 225 84 C 265 72, 295 62, 320 68" />
+      
+      <!-- Central Rococo Cartouche Left Half (x=320 to 400, y=45 to 118) -->
+      <!-- Upper C-Scroll -->
+      <path d="M 400 62 C 385 54, 362 52, 345 62 C 326 73, 320 92, 336 105 C 352 118, 376 110, 390 92" />
+      <path d="M 396 70 C 383 62, 366 60, 353 70 C 338 80, 334 94, 344 104" />
+      
+      <!-- Outer Flaring Volute -->
+      <path d="M 336 105 C 305 120, 268 112, 260 82 C 252 50, 285 28, 315 35 C 340 41, 348 60, 338 72 C 328 82, 316 80, 310 72 C 305 65, 310 54, 320 57" />
+      
+      <!-- Lower Acanthus Bracket -->
+      <path d="M 400 118 C 384 130, 362 133, 346 120 C 332 108, 338 92, 352 90" />
+      <path d="M 397 125 C 384 137, 366 140, 354 130" />
+      <path d="M 372 125 C 365 135, 352 137, 344 127" />
+    </g>
+    <use href="#bottom-left" transform="translate(800, 0) scale(-1, 1)" />
+    
+    <!-- Central Finials -->
+    <circle cx="400" cy="106" r="3" fill="#789CC5" />
+    <path d="M 400 132 C 395 122, 405 122, 400 132 Z" fill="#789CC5" />
+  </g>
+</svg>

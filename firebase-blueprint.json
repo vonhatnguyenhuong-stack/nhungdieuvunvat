@@ -1,0 +1,515 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account metadata isolated by owner and admin.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "role": {
+          "type": "string",
+          "enum": ["member"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "role", "createdAt", "updatedAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Trusted administrator grant record keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "AquariumConfig": {
+      "title": "AquariumConfig",
+      "description": "Public boutique configuration including announcement, tags, partner cards, connect links, and customizable headings.",
+      "type": "object",
+      "properties": {
+        "announcement": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "announcementHistory": {
+          "type": "array",
+          "description": "Up to 50 admin-approved saved announcements."
+        },
+        "defaultTags": {
+          "type": "array",
+          "description": "Up to 40 character tags."
+        },
+        "connectLinks": {
+          "type": "object",
+          "description": "Social links map (facebook, discord, forms, ngl)."
+        },
+        "partners": {
+          "type": "array",
+          "description": "Up to 10 partner profile cards."
+        },
+        "siteTitles": {
+          "type": "object",
+          "description": "Editable storefront UI headings map (up to 300 keys)."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "announcement",
+        "defaultTags",
+        "connectLinks",
+        "partners",
+        "siteTitles",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WebMusicLibrary": {
+      "title": "WebMusicLibrary",
+      "description": "Web background music library holding the default 88-song playlist and admin customizations.",
+      "type": "object",
+      "properties": {
+        "songs": {
+          "type": "array",
+          "description": "Ordered list of up to 500 playlist items."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["songs", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "Character": {
+      "title": "Character",
+      "description": "Character dossier card shown in Danh Sach Nhan Vat.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "tags": {
+          "type": "array",
+          "description": "Up to 20 character tags."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "adminNote": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 600000
+        },
+        "googleAiUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "storyUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "story": {
+          "type": "string",
+          "maxLength": 40000
+        },
+        "likes": {
+          "type": "number"
+        },
+        "comments": {
+          "type": "array",
+          "description": "Up to 100 public comments on the character card."
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clientCreatedAt": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "tags", "story", "likes", "comments", "isPublic", "authorUid", "createdAt", "updatedAt"]
+    },
+    "RoleplayScenario": {
+      "title": "RoleplayScenario",
+      "description": "Mystery scenario card for Random Roleplay gacha.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000
+        },
+        "mood": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clientCreatedAt": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "title", "prompt", "isPublic", "authorUid", "createdAt", "updatedAt"]
+    },
+    "CharacterNote": {
+      "title": "CharacterNote",
+      "description": "Article entry inside Sth about char.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "characterId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "characterName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "topic": {
+          "type": "string",
+          "enum": ["lore", "daily", "funfact"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 15000
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 600000
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clientCreatedAt": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "characterId", "characterName", "title", "content", "isPublic", "authorUid", "createdAt", "updatedAt"]
+    },
+    "Artwork": {
+      "title": "Artwork",
+      "description": "Community fanart submission in Hoa No and Kho Anh.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "characterName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "artistName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "imageDataUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 700000
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "tags": {
+          "type": "array",
+          "description": "Up to 15 artwork tags."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved"]
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clientCreatedAt": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "characterName", "artistName", "imageDataUrl", "status", "authorUid", "createdAt", "updatedAt"]
+    },
+    "IdeaSubmission": {
+      "title": "IdeaSubmission",
+      "description": "Community postcard idea submitted in Gop Idea, readable publicly when isPublic is true.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000
+        },
+        "author": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "postcardStyle": {
+          "type": "string",
+          "enum": ["classic", "botanical", "starlight"]
+        },
+        "likes": {
+          "type": "number"
+        },
+        "adminComments": {
+          "type": "array",
+          "description": "Up to 100 admin/owner replies on the idea submission."
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clientCreatedAt": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "title", "content", "isPublic", "authorUid", "createdAt"]
+    },
+    "LikeReceipt": {
+      "title": "LikeReceipt",
+      "description": "Per-user atomic vote receipt ensuring each user can like a character or idea at most once.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private per-user profile documents readable only by owner or admin."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Trusted administrator grant records."
+    },
+    "/aquariumConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AquariumConfig" },
+      "description": "Singleton public boutique configuration document ('main')."
+    },
+    "/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/WebMusicLibrary" },
+      "description": "Singleton web music playlist document ('webMusic')."
+    },
+    "/characters/{characterId}": {
+      "schema": { "$ref": "#/entities/Character" },
+      "description": "Public character profiles displayed in Danh Sach Nhan Vat."
+    },
+    "/characters/{characterId}/likes/{userId}": {
+      "schema": { "$ref": "#/entities/LikeReceipt" },
+      "description": "Per-user like receipt preventing duplicate likes on a character."
+    },
+    "/roleplayScenarios/{scenarioId}": {
+      "schema": { "$ref": "#/entities/RoleplayScenario" },
+      "description": "Public roleplay scenarios for Random Roleplay."
+    },
+    "/characterNotes/{noteId}": {
+      "schema": { "$ref": "#/entities/CharacterNote" },
+      "description": "Public character journal entries in Sth about char."
+    },
+    "/artworks/{artworkId}": {
+      "schema": { "$ref": "#/entities/Artwork" },
+      "description": "Fanart submissions: pending artworks are restricted to owner/admin; approved artworks are public."
+    },
+    "/submittedIdeas/{ideaId}": {
+      "schema": { "$ref": "#/entities/IdeaSubmission" },
+      "description": "Community postcard ideas readable publicly when isPublic == true, or by author/admin."
+    },
+    "/submittedIdeas/{ideaId}/likes/{userId}": {
+      "schema": { "$ref": "#/entities/LikeReceipt" },
+      "description": "Per-user like receipt preventing duplicate likes on an idea submission."
+    }
+  }
+}

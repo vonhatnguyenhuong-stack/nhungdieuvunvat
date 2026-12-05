@@ -178,6 +178,7 @@ service cloud.firestore {
           'story',
           'likes',
           'comments',
+          'playlist',
           'isPublic',
           'authorUid',
           'clientCreatedAt',
@@ -201,6 +202,15 @@ service cloud.firestore {
           data.comments[0].content is string && data.comments[0].content.size() <= 2000
         )) &&
         data.isPublic is bool &&
+        (!('playlist' in data) || (
+          data.playlist is list &&
+          data.playlist.size() <= 100 &&
+          (data.playlist.size() == 0 || (
+            data.playlist[0] is map &&
+            data.playlist[0].id is string && data.playlist[0].id.size() <= 128 &&
+            data.playlist[0].title is string && data.playlist[0].title.size() <= 200
+          ))
+        )) &&
         isValidId(data.authorUid) &&
         (!('clientCreatedAt' in data) || (data.clientCreatedAt is number && data.clientCreatedAt >= 0)) &&
         data.createdAt is timestamp &&
@@ -452,6 +462,7 @@ service cloud.firestore {
             'story',
             'likes',
             'comments',
+            'playlist',
             'isPublic',
             'clientCreatedAt',
             'updatedAt'

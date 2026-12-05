@@ -47,6 +47,7 @@ import {
   deriveIdeaTitle,
   validateRoleplayScenarioInput,
   canDeleteArtwork,
+  isAllowedRasterImageFile,
   normalizeTagsList,
 } from '../utils/logic';
 import { DEFAULT_SITE_TITLES, formatCountText, formatTemplate } from '../utils/titles';
@@ -829,7 +830,9 @@ interface InlineHoaNoPanelProps {
   characters: Character[];
   artworks: Artwork[];
   theme?: ThemeMode;
-  onSubmitArtwork: (artwork: Omit<Artwork, 'id' | 'createdAt'>) => Promise<void> | void;
+  onSubmitArtwork: (
+    artwork: Omit<Artwork, 'id' | 'createdAt'>
+  ) => Promise<{ ok: boolean; error?: string } | void> | { ok: boolean; error?: string } | void;
   onGoToKhoAnh: () => void;
   isAdminLoggedIn: boolean;
   onGoToReview?: () => void;
@@ -867,19 +870,23 @@ export const InlineHoaNoPanel: React.FC<InlineHoaNoPanelProps> = ({
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setFeedback({ type: 'error', text: 'Vui lòng chọn tệp hình ảnh (JPG, PNG, WebP...).' });
+    if (!isAllowedRasterImageFile(file)) {
+      setFeedback({ type: 'error', text: 'Vui lòng chọn tệp hình ảnh hợp lệ (JPG, PNG, WebP, GIF; không hỗ trợ SVG).' });
       return;
     }
     try {
       const optimized = await compressImageFileToDataUrl(file, {
         maxDimension: 1200,
         quality: 0.85,
+        maxDataUrlLength: 850_000,
       });
       setImageDataUrl(optimized);
       setFeedback(null);
-    } catch {
-      setFeedback({ type: 'error', text: 'Không thể xử lý tệp ảnh này, vui lòng thử ảnh khác.' });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Không thể xử lý tệp ảnh này, vui lòng thử ảnh khác.',
+      });
     }
   };
 
@@ -899,7 +906,7 @@ export const InlineHoaNoPanel: React.FC<InlineHoaNoPanelProps> = ({
     setIsSubmitting(true);
     try {
       const parsedTags = normalizeTagsList(tagsInput.split(','));
-      await onSubmitArtwork({
+      const res = await onSubmitArtwork({
         artistName: artistName.trim(),
         characterName: characterName.trim(),
         imageDataUrl: imageDataUrl.trim(),
@@ -908,6 +915,14 @@ export const InlineHoaNoPanel: React.FC<InlineHoaNoPanelProps> = ({
         deletePasscode: deletePasscode.trim(),
         status: 'pending',
       });
+
+      if (res && res.ok === false) {
+        setFeedback({
+          type: 'error',
+          text: res.error || 'Không thể gửi tranh lên máy chủ, vui lòng thử lại.',
+        });
+        return;
+      }
 
       setFeedback({
         type: 'success',
@@ -1247,7 +1262,10 @@ interface InlineGalleryPanelProps {
   artworks: Artwork[];
   theme?: ThemeMode;
   isAdminLoggedIn: boolean;
-  onDeleteArtwork: (id: string) => void;
+  onDeleteArtwork: (
+    id: string,
+    credentials?: { artistName?: string; passcode?: string }
+  ) => Promise<{ ok: boolean; error?: string } | void> | { ok: boolean; error?: string } | void;
   onGoToHoaNo: () => void;
   onOpenFullGallery: (openUpload?: boolean) => void;
   titles?: SiteTitles;
@@ -1272,6 +1290,7 @@ export const InlineGalleryPanel: React.FC<InlineGalleryPanelProps> = ({
   const [verifyArtist, setVerifyArtist] = useState('');
   const [verifyPin, setVerifyPin] = useState('');
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   const approvedArtworks = useMemo(
     () => artworks.filter((a) => a.status === 'approved'),
@@ -1297,18 +1316,33 @@ export const InlineGalleryPanel: React.FC<InlineGalleryPanelProps> = ({
     return list.sort((a, b) => b.count - a.count);
   }, [approvedArtworks]);
 
-  const handleConfirmDelete = (e: React.FormEvent) => {
+  const handleConfirmDelete = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!deleteTarget) return;
+    if (!deleteTarget || isDeleting) return;
     if (!canDeleteArtwork(deleteTarget, verifyArtist, verifyPin, isAdminLoggedIn)) {
       setDeleteError('Tên họa nô hoặc mã PIN xóa tranh chưa khớp.');
       return;
     }
-    onDeleteArtwork(deleteTarget.id);
-    setDeleteTarget(null);
-    setVerifyArtist('');
-    setVerifyPin('');
+    setIsDeleting(true);
     setDeleteError(null);
+    try {
+      const res = await onDeleteArtwork(
+        deleteTarget.id,
+        isAdminLoggedIn
+          ? undefined
+          : { artistName: verifyArtist.trim(), passcode: verifyPin.trim() }
+      );
+      if (res && res.ok === false) {
+        setDeleteError(res.error || 'Không thể xóa tranh. Vui lòng kiểm tra lại thông tin.');
+        return;
+      }
+      setDeleteTarget(null);
+      setVerifyArtist('');
+      setVerifyPin('');
+      setDeleteError(null);
+    } finally {
+      setIsDeleting(false);
+    }
   };
 
   return (
@@ -1641,12 +1675,18 @@ export const InlineGalleryPanel: React.FC<InlineGalleryPanelProps> = ({
               </button>
             </div>
 
-            {isAdminLoggedIn ? (
-              <p className="text-xs font-body text-[#7A4B3A]">
-                Bạn đang đăng nhập với quyền Admin — có thể xóa trực tiếp bức tranh của{' '}
-                <strong className="text-[#5C3A2E]">{deleteTarget.artistName}</strong>.
-              </p>
-            ) : (
+            {isAdminLoggedIn && (
+              <>
+                <p className="text-xs font-body text-[#7A4B3A]">
+                  Bạn đang đăng nhập với quyền Admin — có thể xóa trực tiếp bức tranh của{' '}
+                  <strong className="text-[#5C3A2E]">{deleteTarget.artistName}</strong>.
+                </p>
+                {deleteError && (
+                  <p className="text-xs text-[#D64B7A] font-body font-bold">{deleteError}</p>
+                )}
+              </>
+            )}
+            {!isAdminLoggedIn && (
               <>
                 <p className="text-xs font-body text-[#7A4B3A]">
                   Nhập đúng tên họa nô và mã PIN cá nhân lúc đăng tranh để xóa tác phẩm này.
@@ -1676,16 +1716,18 @@ export const InlineGalleryPanel: React.FC<InlineGalleryPanelProps> = ({
             <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
+                disabled={isDeleting}
                 onClick={() => setDeleteTarget(null)}
-                className="px-3.5 py-2 rounded-2xl bg-[#F2FAFF] text-xs font-display font-bold cursor-pointer lineless-btn"
+                className="px-3.5 py-2 rounded-2xl bg-[#F2FAFF] text-xs font-display font-bold cursor-pointer lineless-btn disabled:opacity-60"
               >
                 Hủy
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 rounded-2xl bg-[#FF9EC7] hover:bg-[#FF6B9E] hover:text-white text-[#5C3A2E] text-xs font-display font-bold cursor-pointer lineless-btn"
+                disabled={isDeleting}
+                className="px-4 py-2 rounded-2xl bg-[#FF9EC7] hover:bg-[#FF6B9E] hover:text-white text-[#5C3A2E] text-xs font-display font-bold cursor-pointer lineless-btn disabled:opacity-60"
               >
-                Xóa tranh
+                {isDeleting ? 'Đang xóa...' : 'Xóa tranh'}
               </button>
             </div>
           </form>
@@ -1701,7 +1743,9 @@ export const InlineGalleryPanel: React.FC<InlineGalleryPanelProps> = ({
 interface InlineIdeaPanelProps {
   ideas: IdeaSubmission[];
   likedIdeaIds?: string[];
-  onSubmitIdea: (idea: Omit<IdeaSubmission, 'id' | 'createdAt'>) => Promise<void> | void;
+  onSubmitIdea: (
+    idea: Omit<IdeaSubmission, 'id' | 'createdAt'>
+  ) => Promise<{ ok: boolean; error?: string } | void> | { ok: boolean; error?: string } | void;
   onRefreshIdeas?: () => Promise<void> | void;
   isRefreshingIdeas?: boolean;
   onDeleteIdea?: (id: string) => void;
@@ -1768,13 +1812,21 @@ export const InlineIdeaPanel: React.FC<InlineIdeaPanelProps> = ({
     setIsSubmitting(true);
     try {
       const trimmedContent = content.trim();
-      await onSubmitIdea({
+      const res = await onSubmitIdea({
         title: deriveIdeaTitle(trimmedContent),
         content: trimmedContent,
         author: author.trim() || titles.ideaAnonymousName,
         likes: 0,
         adminComments: [],
       });
+
+      if (res && res.ok === false) {
+        setStatusMessage({
+          type: 'error',
+          text: res.error || 'Không thể gửi idea lên máy chủ, vui lòng thử lại.',
+        });
+        return;
+      }
 
       setStatusMessage({
         type: 'success',
@@ -2157,7 +2209,10 @@ interface InlineReviewArtPanelProps {
   theme?: ThemeMode;
   isAdminLoggedIn: boolean;
   onApproveArtwork: (id: string) => void;
-  onDeleteArtwork: (id: string) => void;
+  onDeleteArtwork: (
+    id: string,
+    credentials?: { artistName?: string; passcode?: string }
+  ) => Promise<{ ok: boolean; error?: string } | void> | { ok: boolean; error?: string } | void;
   onOpenAdmin: () => void;
   onGoToKhoAnh: () => void;
   titles?: SiteTitles;

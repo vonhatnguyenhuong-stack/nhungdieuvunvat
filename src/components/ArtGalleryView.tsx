@@ -17,7 +17,7 @@ import {
   Heart,
 } from 'lucide-react';
 import { Artwork, Character, SiteTitles, ThemeMode } from '../types';
-import { validateArtworkInput, canDeleteArtwork } from '../utils/logic';
+import { validateArtworkInput, canDeleteArtwork, isAllowedRasterImageFile } from '../utils/logic';
 import { DEFAULT_SITE_TITLES, formatCountText } from '../utils/titles';
 import { compressImageFileToDataUrl } from '../utils/image';
 import { VictorianBotanicalFrame } from './VictorianBotanicalFrame';
@@ -26,9 +26,14 @@ import { EditableTitle } from './EditableTitle';
 interface ArtGalleryViewProps {
   onBack: () => void;
   artworks: Artwork[];
-  onAddArtwork: (artwork: Omit<Artwork, 'id' | 'createdAt'>) => void;
+  onAddArtwork: (
+    artwork: Omit<Artwork, 'id' | 'createdAt'>
+  ) => Promise<{ ok: boolean; error?: string } | void> | { ok: boolean; error?: string } | void;
   onApproveArtwork: (id: string) => void;
-  onDeleteArtwork: (id: string) => void;
+  onDeleteArtwork: (
+    id: string,
+    credentials?: { artistName?: string; passcode?: string }
+  ) => Promise<{ ok: boolean; error?: string } | void> | { ok: boolean; error?: string } | void;
   isAdminLoggedIn: boolean;
   theme?: ThemeMode;
   characters: Character[];
@@ -74,6 +79,7 @@ export const ArtGalleryView: React.FC<ArtGalleryViewProps> = ({
   const [showDelPasscode, setShowDelPasscode] = useState(false);
   const [delError, setDelError] = useState<string | null>(null);
   const [delSuccess, setDelSuccess] = useState<string | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   const approvedArtworks = artworks.filter(
     (a) => a.status === 'approved' || (!a.status && a.status !== 'pending')
@@ -109,8 +115,8 @@ export const ArtGalleryView: React.FC<ArtGalleryViewProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-      setFormError('Chỉ hỗ trợ file định dạng JPG, PNG hoặc WebP.');
+    if (!isAllowedRasterImageFile(file)) {
+      setFormError('Chỉ hỗ trợ file ảnh JPG, PNG, WebP hoặc GIF (không hỗ trợ SVG).');
       return;
     }
 
@@ -119,14 +125,17 @@ export const ArtGalleryView: React.FC<ArtGalleryViewProps> = ({
       const optimized = await compressImageFileToDataUrl(file, {
         maxDimension: 1200,
         quality: 0.85,
+        maxDataUrlLength: 850_000,
       });
       setPreviewUrl(optimized);
-    } catch {
-      setFormError('Không thể xử lý tệp ảnh này, vui lòng thử ảnh khác.');
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Không thể xử lý tệp ảnh này, vui lòng thử ảnh khác.'
+      );
     }
   };
 
-  const handleUploadSubmit = (e: React.FormEvent) => {
+  const handleUploadSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!previewUrl) {
       setFormError('Vui lòng chọn hình ảnh tranh vẽ.');
@@ -142,13 +151,18 @@ export const ArtGalleryView: React.FC<ArtGalleryViewProps> = ({
     setFormError(null);
 
     try {
-      onAddArtwork({
+      const res = await onAddArtwork({
         characterName: charName.trim(),
         artistName: artistName.trim(),
         deletePasscode: deletePasscode.trim(),
         imageDataUrl: previewUrl,
         status: 'pending',
       });
+
+      if (res && res.ok === false) {
+        setFormError(res.error || 'Không thể gửi tranh lên máy chủ, vui lòng thử lại.');
+        return;
+      }
 
       setFormSuccess(
         'Gửi tranh thành công! Tranh của bạn đã được chuyển đến Admin để kiểm duyệt và sẽ xuất hiện trong kho ảnh sau khi được duyệt.'
@@ -170,9 +184,9 @@ export const ArtGalleryView: React.FC<ArtGalleryViewProps> = ({
     }
   };
 
-  const handleExecuteDelete = (e: React.FormEvent) => {
+  const handleExecuteDelete = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!deletingArt) return;
+    if (!deletingArt || isDeleting) return;
 
     const allowed = canDeleteArtwork(
       deletingArt,
@@ -186,15 +200,30 @@ export const ArtGalleryView: React.FC<ArtGalleryViewProps> = ({
       return;
     }
 
-    onDeleteArtwork(deletingArt.id);
-    setDelSuccess('Đã xóa bức tranh thành công.');
-    setTimeout(() => {
-      setDeletingArt(null);
-      setDelArtistInput('');
-      setDelPasscodeInput('');
-      setDelError(null);
-      setDelSuccess(null);
-    }, 1200);
+    setIsDeleting(true);
+    setDelError(null);
+    try {
+      const res = await onDeleteArtwork(
+        deletingArt.id,
+        isAdminLoggedIn
+          ? undefined
+          : { artistName: delArtistInput.trim(), passcode: delPasscodeInput.trim() }
+      );
+      if (res && res.ok === false) {
+        setDelError(res.error || 'Không thể xóa tranh. Vui lòng kiểm tra lại thông tin.');
+        return;
+      }
+      setDelSuccess('Đã xóa bức tranh thành công.');
+      setTimeout(() => {
+        setDeletingArt(null);
+        setDelArtistInput('');
+        setDelPasscodeInput('');
+        setDelError(null);
+        setDelSuccess(null);
+      }, 1200);
+    } finally {
+      setIsDeleting(false);
+    }
   };
 
   return (
@@ -790,16 +819,18 @@ export const ArtGalleryView: React.FC<ArtGalleryViewProps> = ({
               <div className="flex items-center gap-2 pt-2">
                 <button
                   type="button"
+                  disabled={isDeleting}
                   onClick={() => setDeletingArt(null)}
-                  className="flex-1 py-2.5 rounded-2xl text-xs font-display font-bold bg-[#E8F5FC] cursor-pointer lineless-btn"
+                  className="flex-1 py-2.5 rounded-2xl text-xs font-display font-bold bg-[#E8F5FC] cursor-pointer lineless-btn disabled:opacity-60"
                 >
                   Hủy
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-2.5 rounded-2xl text-xs font-display font-bold bg-[#9EC5FE] hover:bg-[#7FB3FE] text-[#5C3A2E] lineless-btn cursor-pointer"
+                  disabled={isDeleting}
+                  className="flex-1 py-2.5 rounded-2xl text-xs font-display font-bold bg-[#9EC5FE] hover:bg-[#7FB3FE] text-[#5C3A2E] lineless-btn cursor-pointer disabled:opacity-60"
                 >
-                  Xác nhận xóa
+                  {isDeleting ? 'Đang xóa...' : 'Xác nhận xóa'}
                 </button>
               </div>
             </form>

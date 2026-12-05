@@ -17,7 +17,7 @@ import {
   Image as ImageIcon,
 } from 'lucide-react';
 import { Character, CharacterNote, SiteTitles } from '../types';
-import { validateCharacterNoteInput, buildSthAboutCharSummaries } from '../utils/logic';
+import { validateCharacterNoteInput, buildSthAboutCharSummaries, isAllowedRasterImageFile } from '../utils/logic';
 import { DEFAULT_SITE_TITLES, formatCountText, formatTemplate } from '../utils/titles';
 import { compressImageFileToDataUrl } from '../utils/image';
 import { EditableTitle } from './EditableTitle';
@@ -26,6 +26,7 @@ interface SthAboutCharPanelProps {
   characters: Character[];
   notes: CharacterNote[];
   isAdminLoggedIn: boolean;
+  isCloudAdmin?: boolean;
   onAddNote: (note: Omit<CharacterNote, 'id' | 'createdAt'>) => void;
   onUpdateNote: (id: string, updates: Partial<Omit<CharacterNote, 'id' | 'createdAt'>>) => void;
   onDeleteNote: (id: string) => void;
@@ -38,6 +39,7 @@ export const SthAboutCharPanel: React.FC<SthAboutCharPanelProps> = ({
   characters,
   notes,
   isAdminLoggedIn,
+  isCloudAdmin = false,
   onAddNote,
   onUpdateNote,
   onDeleteNote,
@@ -209,19 +211,23 @@ export const SthAboutCharPanel: React.FC<SthAboutCharPanelProps> = ({
   const handleImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setFeedback({ type: 'error', text: 'Vui lòng chọn tệp hình ảnh hợp lệ (JPG, PNG, WebP...).' });
+    if (!isAllowedRasterImageFile(file)) {
+      setFeedback({ type: 'error', text: 'Vui lòng chọn tệp hình ảnh hợp lệ (JPG, PNG, WebP, GIF; không hỗ trợ SVG).' });
       return;
     }
     try {
       const optimized = await compressImageFileToDataUrl(file, {
         maxDimension: 1200,
         quality: 0.84,
+        maxDataUrlLength: 550_000,
       });
       setFormImageUrl(optimized);
       setFeedback(null);
-    } catch {
-      setFeedback({ type: 'error', text: 'Không thể xử lý ảnh này, vui lòng thử ảnh khác.' });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Không thể xử lý ảnh này, vui lòng thử ảnh khác.',
+      });
     }
   };
 
@@ -256,7 +262,12 @@ export const SthAboutCharPanel: React.FC<SthAboutCharPanelProps> = ({
         content: formContent.trim(),
         imageUrl: cleanImage,
       });
-      setFeedback({ type: 'success', text: 'Đã cập nhật bài viết Sth about char!' });
+      setFeedback({
+        type: 'success',
+        text: isCloudAdmin
+          ? 'Đã cập nhật & gửi lên Firebase Cloud!'
+          : 'Đã cập nhật trên máy (chế độ 527 — cần Đăng nhập Admin Firebase để đồng bộ Cloud)!',
+      });
     } else {
       onAddNote({
         characterId: resolvedCharId,
@@ -265,7 +276,12 @@ export const SthAboutCharPanel: React.FC<SthAboutCharPanelProps> = ({
         content: formContent.trim(),
         imageUrl: cleanImage,
       });
-      setFeedback({ type: 'success', text: 'Đã ghi thêm trang mới vào Sth about char!' });
+      setFeedback({
+        type: 'success',
+        text: isCloudAdmin
+          ? 'Đã ghi thêm trang mới & gửi lên Firebase Cloud!'
+          : 'Đã lưu trên máy (chế độ 527 — cần Đăng nhập Admin Firebase để đồng bộ Cloud)!',
+      });
     }
 
     setIsFormOpen(false);

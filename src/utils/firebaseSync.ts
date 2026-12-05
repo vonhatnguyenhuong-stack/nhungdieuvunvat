@@ -273,6 +273,7 @@ function mapDocToCharacter(data: Record<string, unknown>, docId: string): Charac
     story: String(data.story || ''),
     likes: typeof data.likes === 'number' ? Math.max(0, Math.floor(data.likes)) : 0,
     comments: Array.isArray(data.comments) ? (data.comments as CommentItem[]) : [],
+    playlist: Array.isArray(data.playlist) && data.playlist.length > 0 ? sanitizeSongsForFirestore(data.playlist as PlaylistItem[]) : undefined,
     createdAt: timestampToMillis(data.createdAt, data.clientCreatedAt),
   };
 }
@@ -865,6 +866,7 @@ export async function upsertCharacterInFirestore(char: Character, user: User): P
         story: clampStr(char.story, 40000),
         likes: Math.max(0, Math.floor(Number(char.likes) || 0)),
         comments: sanitizeCommentsForFirestore(char.comments),
+        ...(char.playlist && char.playlist.length > 0 ? { playlist: sanitizeSongsForFirestore(char.playlist) } : {}),
         isPublic: true,
         authorUid: uid,
         clientCreatedAt: typeof char.createdAt === 'number' ? char.createdAt : Date.now(),
@@ -893,6 +895,7 @@ export async function upsertCharacterInFirestore(char: Character, user: User): P
         story: clampStr(char.story, 40000),
         likes: Math.max(serverLikes, Math.max(0, Math.floor(Number(char.likes) || 0))),
         comments: mergedComments,
+        ...(char.playlist !== undefined ? { playlist: sanitizeSongsForFirestore(char.playlist) } : {}),
         isPublic: true,
         clientCreatedAt: typeof char.createdAt === 'number' ? char.createdAt : Date.now(),
         updatedAt: serverTimestamp(),
@@ -1255,6 +1258,27 @@ export interface FirestoreLikeResult {
   likes?: number;
 }
 
+export async function fetchIdeasFromFirestore(
+  isAdminAuth: boolean,
+  currentUser: User | null
+): Promise<IdeaSubmission[] | null> {
+  const canListAll = isAdminAuth && isFirebaseAdminUser(currentUser);
+  const ideas: IdeaSubmission[] = [];
+  try {
+    const ideaQuery = canListAll
+      ? collection(db, 'submittedIdeas')
+      : query(collection(db, 'submittedIdeas'), where('isPublic', '==', true));
+    const ideaSnap = await getDocsPreferServer(ideaQuery);
+    ideaSnap.forEach((docSnap) => {
+      ideas.push(mapDocToIdea(docSnap.data() as Record<string, unknown>, docSnap.id));
+    });
+    ideas.sort((a, b) => b.createdAt - a.createdAt);
+    return ideas;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchUserLikedCharacterIdsFromFirestore(
   characters: Character[],
   user: User | null
@@ -1270,6 +1294,30 @@ export async function fetchUserLikedCharacterIdsFromFirestore(
         const snap = await getDocPreferServer(receiptRef);
         if (snap.exists()) {
           likedIds.push(char.id);
+        }
+      } catch {
+        // Skip unreadable or unsynced documents safely
+      }
+    })
+  );
+  return likedIds;
+}
+
+export async function fetchUserLikedIdeaIdsFromFirestore(
+  ideas: IdeaSubmission[],
+  user: User | null
+): Promise<string[]> {
+  if (!user || !user.emailVerified || ideas.length === 0) return [];
+  const uid = toValidDocId(user.uid, 'user');
+  const likedIds: string[] = [];
+  await Promise.all(
+    ideas.slice(0, 60).map(async (idea) => {
+      const docId = toValidDocId(idea.id, 'idea');
+      const receiptRef = doc(db, 'submittedIdeas', docId, 'likes', uid);
+      try {
+        const snap = await getDocPreferServer(receiptRef);
+        if (snap.exists()) {
+          likedIds.push(idea.id);
         }
       } catch {
         // Skip unreadable or unsynced documents safely
@@ -1326,9 +1374,9 @@ export async function likeCharacterInFirestore(
 export async function commentCharacterInFirestore(
   character: Character,
   newComment: CommentItem
-): Promise<void> {
+): Promise<CommentItem[] | null> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) return;
+  if (!user || !user.emailVerified) return null;
   const docId = toValidDocId(character.id, 'char');
   const path = `characters/${docId}`;
   const charRef = doc(db, 'characters', docId);
@@ -1345,6 +1393,7 @@ export async function commentCharacterInFirestore(
       comments: updatedComments,
       updatedAt: serverTimestamp(),
     });
+    return updatedComments;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1467,9 +1516,9 @@ export async function submitIdeaToFirestore(idea: IdeaSubmission): Promise<void>
 export async function likeIdeaInFirestore(
   idea: IdeaSubmission,
   desiredLiked: boolean = true
-): Promise<boolean> {
+): Promise<FirestoreLikeResult> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) return false;
+  if (!user || !user.emailVerified) return { ok: false, liked: desiredLiked };
   const docId = toValidDocId(idea.id, 'idea');
   const uid = toValidDocId(user.uid, 'user');
   const ideaRef = doc(db, 'submittedIdeas', docId);
@@ -1480,27 +1529,29 @@ export async function likeIdeaInFirestore(
       getDocPreferServer(ideaRef),
       getDocPreferServer(receiptRef),
     ]);
-    if (!ideaSnap.exists()) return false;
+    if (!ideaSnap.exists()) return { ok: false, liked: desiredLiked };
     const currentLikes = Math.max(0, Math.floor(Number(ideaSnap.data()?.likes) || 0));
     const hasReceipt = receiptSnap.exists();
 
     if (desiredLiked && !hasReceipt) {
+      const nextLikes = currentLikes + 1;
       const batch = writeBatch(db);
       batch.set(receiptRef, { uid, createdAt: serverTimestamp() });
-      batch.update(ideaRef, { likes: currentLikes + 1, updatedAt: serverTimestamp() });
+      batch.update(ideaRef, { likes: nextLikes, updatedAt: serverTimestamp() });
       await batch.commit();
-      return true;
+      return { ok: true, liked: true, likes: nextLikes };
     }
 
     if (!desiredLiked && hasReceipt && currentLikes >= 1) {
+      const nextLikes = currentLikes - 1;
       const batch = writeBatch(db);
       batch.delete(receiptRef);
-      batch.update(ideaRef, { likes: currentLikes - 1, updatedAt: serverTimestamp() });
+      batch.update(ideaRef, { likes: nextLikes, updatedAt: serverTimestamp() });
       await batch.commit();
-      return true;
+      return { ok: true, liked: false, likes: nextLikes };
     }
 
-    return hasReceipt;
+    return { ok: true, liked: hasReceipt, likes: currentLikes };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1510,9 +1561,9 @@ export async function commentIdeaInFirestore(
   idea: IdeaSubmission,
   newComment: CommentItem,
   isAdminAuthorized?: boolean
-): Promise<void> {
+): Promise<CommentItem[] | null> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified || (!isAdminAuthorized && !isFirebaseAdminUser(user))) return;
+  if (!user || !user.emailVerified || (!isAdminAuthorized && !isFirebaseAdminUser(user))) return null;
   const docId = toValidDocId(idea.id, 'idea');
   const path = `submittedIdeas/${docId}`;
   const ref = doc(db, 'submittedIdeas', docId);
@@ -1520,6 +1571,9 @@ export async function commentIdeaInFirestore(
     const snap = await getDocPreferServer(ref);
     if (!snap.exists()) {
       const uid = toValidDocId(user.uid, 'admin');
+      const initialComments = sanitizeCommentsForFirestore(
+        mergeCommentsById(idea.adminComments || [], [newComment])
+      );
       await setDoc(
         ref,
         stripUndefined({
@@ -1529,9 +1583,7 @@ export async function commentIdeaInFirestore(
           author: idea.author ? clampStr(idea.author, 120) : undefined,
           postcardStyle: idea.postcardStyle,
           likes: Math.max(0, Math.floor(Number(idea.likes) || 0)),
-          adminComments: sanitizeCommentsForFirestore(
-            mergeCommentsById(idea.adminComments || [], [newComment])
-          ),
+          adminComments: initialComments,
           isPublic: true,
           authorUid: uid,
           clientCreatedAt: idea.createdAt || Date.now(),
@@ -1539,7 +1591,7 @@ export async function commentIdeaInFirestore(
           updatedAt: serverTimestamp(),
         })
       );
-      return;
+      return initialComments;
     }
     const serverComments = Array.isArray(snap.data()?.adminComments)
       ? (snap.data()?.adminComments as CommentItem[])
@@ -1551,6 +1603,7 @@ export async function commentIdeaInFirestore(
       adminComments: updatedComments,
       updatedAt: serverTimestamp(),
     });
+    return updatedComments;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

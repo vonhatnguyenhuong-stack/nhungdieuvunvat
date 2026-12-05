@@ -128,14 +128,35 @@ export function isValidHttpUrl(value?: string | null): boolean {
   return trimmed.startsWith('https://') || trimmed.startsWith('http://');
 }
 
+export const ALLOWED_RASTER_IMAGE_MIMES = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+] as const;
+
+export function isAllowedRasterImageFile(file?: { type?: string; name?: string } | null): boolean {
+  if (!file) return false;
+  const mime = (file.type || '').trim().toLowerCase();
+  if (mime === 'image/svg+xml') return false;
+  if ((ALLOWED_RASTER_IMAGE_MIMES as readonly string[]).includes(mime)) return true;
+  if (!mime && typeof file.name === 'string') {
+    return /\.(jpe?g|png|webp|gif)$/i.test(file.name.trim());
+  }
+  return false;
+}
+
 export function isUploadedImageDataUrl(value?: string | null): boolean {
   if (!value || !value.trim()) return false;
-  return value.trim().startsWith('data:image/');
+  const trimmed = value.trim();
+  if (/^data:image\/svg\+xml/i.test(trimmed)) return false;
+  return trimmed.startsWith('data:image/');
 }
 
 export function isValidImageSource(value?: string | null): boolean {
   if (!value || !value.trim()) return true;
   const trimmed = value.trim();
+  if (/^data:image\/svg\+xml/i.test(trimmed)) return false;
   return (
     trimmed.startsWith('data:image/') ||
     (trimmed.startsWith('/') && !trimmed.startsWith('//'))
@@ -243,12 +264,12 @@ export function validateArtworkInput(
   }
   const trimmedImg = (imageDataUrl || '').trim();
   const isValidImage =
-    trimmedImg.startsWith('data:image/') ||
+    (!/^data:image\/svg\+xml/i.test(trimmedImg) && trimmedImg.startsWith('data:image/')) ||
     (trimmedImg.startsWith('/') && !trimmedImg.startsWith('//'));
   if (!isValidImage) {
     return {
       valid: false,
-      error: 'Chỉ nhận tệp ảnh tải trực tiếp lên (JPG, PNG, WebP...), không dùng link ảnh ngoài.',
+      error: 'Chỉ nhận tệp ảnh tải trực tiếp lên (JPG, PNG, WebP, GIF), không dùng SVG hay link ngoài.',
     };
   }
   if (deletePasscode !== undefined && !deletePasscode.trim()) {
@@ -362,12 +383,15 @@ export function canDeleteArtwork(
 ): boolean {
   if (isAdmin) return true;
   if (!enteredArtistName || !enteredArtistName.trim()) return false;
+  if (!enteredPasscode || !enteredPasscode.trim()) return false;
   const isArtistMatch =
     enteredArtistName.trim().toLowerCase() === artwork.artistName.trim().toLowerCase();
   if (!isArtistMatch) return false;
   if (artwork.deletePasscode && artwork.deletePasscode.trim()) {
     return enteredPasscode.trim() === artwork.deletePasscode.trim();
   }
+  // When local passcode is absent (e.g. artwork loaded from Supabase), allow submission to server RPC
+  // as long as the artist entered a non-empty PIN for server-side SHA-256 verification.
   return true;
 }
 
@@ -462,6 +486,31 @@ export async function fetchSpotifyMetadata(url: string): Promise<{ title?: strin
 
 export function hasValidPreview(song?: { previewUrl?: string | null } | null): boolean {
   return !!(song && song.previewUrl && song.previewUrl.trim().length > 0);
+}
+
+export function preserveResolvedSongPreviews<
+  T extends { id: string; url?: string; title?: string; previewUrl?: string | null }
+>(nextSongs: T[], prevSongs: T[]): T[] {
+  if (!Array.isArray(nextSongs) || nextSongs.length === 0 || !Array.isArray(prevSongs) || prevSongs.length === 0) {
+    return nextSongs;
+  }
+  const byId = new Map<string, string>();
+  const byUrl = new Map<string, string>();
+  for (const prev of prevSongs) {
+    if (hasValidPreview(prev)) {
+      const preview = prev.previewUrl!.trim();
+      if (prev.id) byId.set(prev.id, preview);
+      if (prev.url && prev.url.trim()) byUrl.set(prev.url.trim(), preview);
+    }
+  }
+  return nextSongs.map((song) => {
+    if (hasValidPreview(song)) return song;
+    const matched =
+      (song.id && byId.get(song.id)) ||
+      (song.url && byUrl.get(song.url.trim())) ||
+      undefined;
+    return matched ? { ...song, previewUrl: matched } : song;
+  });
 }
 
 export function getDirectAudioUrl(
@@ -1054,7 +1103,7 @@ export function mergeAquariumPayloadWithRemote(
     announcementHistory: dirtyConfig.has('announcementHistory')
       ? normalizeAnnouncementHistory(local.announcementHistory)
       : normalizeAnnouncementHistory(remote.announcementHistory),
-    webMusic: pending.playlistDirty && local.webMusic.length > 0 ? local.webMusic : remote.webMusic,
+    webMusic: pending.playlistDirty ? local.webMusic : remote.webMusic,
   };
 }
 

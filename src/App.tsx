@@ -72,7 +72,6 @@ import {
   toggleSingleLikeId,
   applyCharacterLikeDelta,
   applyIdeaLikeDelta,
-  appendAdminCommentToIdea,
   validateAdminIdeaComment,
   findNextAvailablePreviewIndex,
   hasValidPreview,
@@ -89,6 +88,7 @@ import {
   normalizeAnnouncementHistory,
   addSavedAnnouncement,
   removeSavedAnnouncement,
+  canDeleteArtwork,
   PENDING_SYNC_STORAGE_KEY,
   PendingConfigKey,
   PendingSyncState,
@@ -101,6 +101,8 @@ import {
   mergeCharactersForSync,
   mergeCollectionWithPending,
   mergeAquariumPayloadWithRemote,
+  mergeCommentsById,
+  preserveResolvedSongPreviews,
 } from './utils/logic';
 import {
   DEFAULT_WEB_MUSIC,
@@ -143,10 +145,12 @@ import {
 import {
   FIREBASE_ADMIN_EMAIL,
   formatFirebaseAuthErrorVi,
-  isFirebaseAdminUser,
+  formatFirestoreWriteErrorVi,
+  isFirebaseConfigured,
   parseFirestoreErrorMessage,
-  signInWithGoogle,
-  signOutGoogle,
+  sendAdminEmailVerification,
+  signInFirebaseWithEmailPassword,
+  signOutFirebase,
   subscribeAuthChanges,
 } from './firebase';
 import type { User } from 'firebase/auth';
@@ -160,7 +164,9 @@ import {
   deleteIdeaFromFirestore,
   deleteScenarioFromFirestore,
   ensureFirebaseUserProfile,
+  fetchIdeasFromFirestore,
   fetchUserLikedCharacterIdsFromFirestore,
+  fetchUserLikedIdeaIdsFromFirestore,
   flushPendingSyncToFirestore,
   likeCharacterInFirestore,
   likeIdeaInFirestore,
@@ -333,13 +339,18 @@ export default function App() {
     }, 150);
   };
 
-  // Visitor Counter
-  const [visitorCount] = useState<number>(() => {
-    const saved = localStorage.getItem('fb_visitor_count');
-    const count = saved ? parseInt(saved, 10) : 0;
-    const newCount = count + 1;
-    localStorage.setItem('fb_visitor_count', newCount.toString());
-    return newCount;
+  // Visitor Counter (persistent per-device visit counter in localStorage)
+  const [visitorCount, setVisitorCount] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem('fb_visitor_count');
+      const count = saved ? parseInt(saved, 10) : 0;
+      const safeCount = Number.isFinite(count) && count >= 0 ? count : 0;
+      const nextCount = safeCount + 1;
+      localStorage.setItem('fb_visitor_count', nextCount.toString());
+      return nextCount;
+    } catch {
+      return 1;
+    }
   });
 
   // Admin session & Editable Titles state
@@ -722,6 +733,7 @@ export default function App() {
   });
   const pendingSyncRef = useRef<PendingSyncState>(pendingSync);
   const mutationEpochRef = useRef<number>(0);
+  const lastDirectMutationFinishedAtRef = useRef<number>(0);
   const syncQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const isExpressApiAvailableRef = useRef<boolean | null>(null);
 
@@ -1014,138 +1026,191 @@ export default function App() {
 
   latestPayloadRef.current = buildCurrentSyncPayload();
 
-  const applySyncedPayload = useCallback((payload: AquariumSyncPayload, updatedAt: number) => {
-    remoteVersionRef.current += 1;
-    latestPayloadRef.current = payload;
-    setCharacters(payload.characters);
-    setDefaultTags(payload.defaultTags);
-    setRoleplayScenarios(payload.roleplayScenarios);
-    setCharacterNotes(payload.characterNotes);
-    setPartners(normalizePartnersList(payload.partners));
-    setConnectLinks(payload.connectLinks);
-    setWebMusic(payload.webMusic);
-    setArtworks(payload.artworks);
-    setSubmittedIdeas(payload.submittedIdeas);
-    setSiteTitles(payload.siteTitles);
-    setAnnouncement(payload.announcement);
-    setAnnouncementHistory(normalizeAnnouncementHistory(payload.announcementHistory));
-    setNoticeDraft(payload.announcement);
-    setSelectedChar((prev) =>
-      prev ? payload.characters.find((c) => c.id === prev.id) || null : null
-    );
-    setStoryReadingChar((prev) =>
-      prev ? payload.characters.find((c) => c.id === prev.id) || null : null
-    );
-    setLastLocalSyncTimestamp(updatedAt);
-  }, []);
+  const reconcileArtworkIndexedDb = useCallback(
+    (nextArtworks: Artwork[]) => {
+      const activeIds = new Set(nextArtworks.map((a) => a.id));
+      const pendingUpserts = new Set(pendingSyncRef.current.artworkIds);
+      void getAllArtworksFromDB()
+        .then((dbArts) => {
+          for (const dbArt of dbArts) {
+            if (
+              !activeIds.has(dbArt.id) &&
+              !pendingUpserts.has(dbArt.id) &&
+              (dbArt.status === 'approved' || isFirebaseAdmin)
+            ) {
+              void deleteArtworkFromDB(dbArt.id);
+            }
+          }
+        })
+        .catch(() => {
+          // Ignore IndexedDB reconciliation failures
+        });
+    },
+    [isFirebaseAdmin]
+  );
 
-  const applyRemotePatch = useCallback((patch: Partial<AquariumSyncPayload>, updatedAt: number) => {
-    remoteVersionRef.current += 1;
-    const pending = pendingSyncRef.current;
-    const dirtyConfig = new Set(pending.dirtyConfigKeys);
-    const localSnapshot = latestPayloadRef.current;
-    const nextSnapshot: AquariumSyncPayload = { ...localSnapshot };
-
-    if (patch.characters) {
-      const mergedChars = mergeCharactersForSync(
-        patch.characters,
-        localSnapshot.characters,
-        pending.characterIds,
-        pending.deletedCharacterIds
+  const applySyncedPayload = useCallback(
+    (payload: AquariumSyncPayload, updatedAt: number) => {
+      remoteVersionRef.current += 1;
+      const preservedMusic = preserveResolvedSongPreviews(
+        payload.webMusic,
+        latestPayloadRef.current.webMusic
       );
-      nextSnapshot.characters = mergedChars;
-      setCharacters(mergedChars);
-      setSelectedChar((prev) => (prev ? mergedChars.find((c) => c.id === prev.id) || null : null));
+      const nextPayload: AquariumSyncPayload =
+        preservedMusic === payload.webMusic
+          ? payload
+          : { ...payload, webMusic: preservedMusic };
+      latestPayloadRef.current = nextPayload;
+      setCharacters(nextPayload.characters);
+      setDefaultTags(nextPayload.defaultTags);
+      setRoleplayScenarios(nextPayload.roleplayScenarios);
+      setCharacterNotes(nextPayload.characterNotes);
+      setPartners(normalizePartnersList(nextPayload.partners));
+      setConnectLinks(nextPayload.connectLinks);
+      setWebMusic(nextPayload.webMusic);
+      setArtworks(nextPayload.artworks);
+      reconcileArtworkIndexedDb(nextPayload.artworks);
+      setSubmittedIdeas(nextPayload.submittedIdeas);
+      setSiteTitles(nextPayload.siteTitles);
+      setAnnouncement(nextPayload.announcement);
+      setAnnouncementHistory(normalizeAnnouncementHistory(nextPayload.announcementHistory));
+      setNoticeDraft(nextPayload.announcement);
+      setSelectedChar((prev) =>
+        prev ? nextPayload.characters.find((c) => c.id === prev.id) || null : null
+      );
       setStoryReadingChar((prev) =>
-        prev ? mergedChars.find((c) => c.id === prev.id) || null : null
+        prev ? nextPayload.characters.find((c) => c.id === prev.id) || null : null
       );
-    }
+      setLastLocalSyncTimestamp(updatedAt);
+    },
+    [reconcileArtworkIndexedDb]
+  );
 
-    if (patch.defaultTags && !dirtyConfig.has('defaultTags')) {
-      nextSnapshot.defaultTags = patch.defaultTags;
-      setDefaultTags(patch.defaultTags);
-    }
+  const applyRemotePatch = useCallback(
+    (patch: Partial<AquariumSyncPayload>, updatedAt: number) => {
+      remoteVersionRef.current += 1;
+      const pending = pendingSyncRef.current;
+      const dirtyConfig = new Set(pending.dirtyConfigKeys);
+      const localSnapshot = latestPayloadRef.current;
+      const nextSnapshot: AquariumSyncPayload = { ...localSnapshot };
 
-    if (patch.roleplayScenarios) {
-      const mergedScenarios = mergeCollectionWithPending<RoleplayScenario>(
-        patch.roleplayScenarios,
-        localSnapshot.roleplayScenarios,
-        pending.scenarioIds,
-        pending.deletedScenarioIds
-      );
-      nextSnapshot.roleplayScenarios = mergedScenarios;
-      setRoleplayScenarios(mergedScenarios);
-    }
+      if (patch.characters) {
+        const mergedChars = mergeCharactersForSync(
+          patch.characters,
+          localSnapshot.characters,
+          pending.characterIds,
+          pending.deletedCharacterIds
+        );
+        nextSnapshot.characters = mergedChars;
+        setCharacters(mergedChars);
+        setSelectedChar((prev) =>
+          prev ? mergedChars.find((c) => c.id === prev.id) || null : null
+        );
+        setStoryReadingChar((prev) =>
+          prev ? mergedChars.find((c) => c.id === prev.id) || null : null
+        );
+      }
 
-    if (patch.characterNotes) {
-      const mergedNotes = mergeCollectionWithPending<CharacterNote>(
-        patch.characterNotes,
-        localSnapshot.characterNotes,
-        pending.noteIds,
-        pending.deletedNoteIds
-      );
-      nextSnapshot.characterNotes = mergedNotes;
-      setCharacterNotes(mergedNotes);
-    }
+      if (patch.defaultTags && !dirtyConfig.has('defaultTags')) {
+        nextSnapshot.defaultTags = patch.defaultTags;
+        setDefaultTags(patch.defaultTags);
+      }
 
-    if (patch.partners && !dirtyConfig.has('partners')) {
-      const normalizedPartners = normalizePartnersList(patch.partners);
-      nextSnapshot.partners = normalizedPartners;
-      setPartners(normalizedPartners);
-    }
+      if (patch.roleplayScenarios) {
+        const mergedScenarios = mergeCollectionWithPending<RoleplayScenario>(
+          patch.roleplayScenarios,
+          localSnapshot.roleplayScenarios,
+          pending.scenarioIds,
+          pending.deletedScenarioIds
+        );
+        nextSnapshot.roleplayScenarios = mergedScenarios;
+        setRoleplayScenarios(mergedScenarios);
+      }
 
-    if (patch.connectLinks && !dirtyConfig.has('connectLinks')) {
-      nextSnapshot.connectLinks = patch.connectLinks;
-      setConnectLinks(patch.connectLinks);
-    }
+      if (patch.characterNotes) {
+        const mergedNotes = mergeCollectionWithPending<CharacterNote>(
+          patch.characterNotes,
+          localSnapshot.characterNotes,
+          pending.noteIds,
+          pending.deletedNoteIds
+        );
+        nextSnapshot.characterNotes = mergedNotes;
+        setCharacterNotes(mergedNotes);
+      }
 
-    if (patch.webMusic && patch.webMusic.length > 0 && !pending.playlistDirty) {
-      nextSnapshot.webMusic = patch.webMusic;
-      setWebMusic(patch.webMusic);
-    }
+      if (patch.partners && !dirtyConfig.has('partners')) {
+        const normalizedPartners = normalizePartnersList(patch.partners);
+        nextSnapshot.partners = normalizedPartners;
+        setPartners(normalizedPartners);
+      }
 
-    if (patch.artworks) {
-      const mergedArtworks = mergeCollectionWithPending<Artwork>(
-        patch.artworks,
-        localSnapshot.artworks,
-        pending.artworkIds,
-        pending.deletedArtworkIds
-      );
-      nextSnapshot.artworks = mergedArtworks;
-      setArtworks(mergedArtworks);
-    }
+      if (patch.connectLinks && !dirtyConfig.has('connectLinks')) {
+        nextSnapshot.connectLinks = patch.connectLinks;
+        setConnectLinks(patch.connectLinks);
+      }
 
-    if (patch.submittedIdeas) {
-      const deletedIdeas = new Set(pending.deletedIdeaIds);
-      const mergedIdeas = mergeIdeasLists(
-        patch.submittedIdeas,
-        localSnapshot.submittedIdeas
-      ).filter((item) => !deletedIdeas.has(item.id));
-      nextSnapshot.submittedIdeas = mergedIdeas;
-      setSubmittedIdeas(mergedIdeas);
-    }
+      if (patch.webMusic !== undefined && !pending.playlistDirty) {
+        const preservedMusic = preserveResolvedSongPreviews(
+          patch.webMusic,
+          localSnapshot.webMusic
+        );
+        nextSnapshot.webMusic = preservedMusic;
+        setWebMusic(preservedMusic);
+      }
 
-    if (patch.siteTitles && !dirtyConfig.has('siteTitles')) {
-      nextSnapshot.siteTitles = patch.siteTitles;
-      setSiteTitles(patch.siteTitles);
-    }
+      if (patch.artworks) {
+        const mergedArtworks = mergeCollectionWithPending<Artwork>(
+          patch.artworks,
+          localSnapshot.artworks,
+          pending.artworkIds,
+          pending.deletedArtworkIds
+        );
+        nextSnapshot.artworks = mergedArtworks;
+        setArtworks(mergedArtworks);
+        reconcileArtworkIndexedDb(mergedArtworks);
+      }
 
-    if (patch.announcement && !dirtyConfig.has('announcement')) {
-      nextSnapshot.announcement = patch.announcement;
-      setAnnouncement(patch.announcement);
-      setNoticeDraft(patch.announcement);
-    }
+      if (patch.submittedIdeas) {
+        const deletedIdeas = new Set(pending.deletedIdeaIds);
+        const mergedIdeas = mergeCollectionWithPending<IdeaSubmission>(
+          patch.submittedIdeas,
+          localSnapshot.submittedIdeas,
+          pending.ideaIds,
+          pending.deletedIdeaIds,
+          (remoteIdea, localIdea) => ({
+            ...remoteIdea,
+            ...localIdea,
+            likes: Math.max(remoteIdea.likes || 0, localIdea.likes || 0),
+            adminComments: mergeCommentsById(remoteIdea.adminComments, localIdea.adminComments),
+          })
+        ).filter((item) => !deletedIdeas.has(item.id));
+        nextSnapshot.submittedIdeas = mergedIdeas;
+        setSubmittedIdeas(mergedIdeas);
+      }
 
-    if (patch.announcementHistory !== undefined && !dirtyConfig.has('announcementHistory')) {
-      const normalizedHist = normalizeAnnouncementHistory(patch.announcementHistory);
-      nextSnapshot.announcementHistory = normalizedHist;
-      setAnnouncementHistory(normalizedHist);
-    }
+      if (patch.siteTitles && !dirtyConfig.has('siteTitles')) {
+        nextSnapshot.siteTitles = patch.siteTitles;
+        setSiteTitles(patch.siteTitles);
+      }
 
-    latestPayloadRef.current = nextSnapshot;
-    const currentTs = getLastLocalSyncTimestamp();
-    setLastLocalSyncTimestamp(Math.max(updatedAt, currentTs));
-  }, []);
+      if (patch.announcement && !dirtyConfig.has('announcement')) {
+        nextSnapshot.announcement = patch.announcement;
+        setAnnouncement(patch.announcement);
+        setNoticeDraft(patch.announcement);
+      }
+
+      if (patch.announcementHistory !== undefined && !dirtyConfig.has('announcementHistory')) {
+        const normalizedHist = normalizeAnnouncementHistory(patch.announcementHistory);
+        nextSnapshot.announcementHistory = normalizedHist;
+        setAnnouncementHistory(normalizedHist);
+      }
+
+      latestPayloadRef.current = nextSnapshot;
+      const currentTs = getLastLocalSyncTimestamp();
+      setLastLocalSyncTimestamp(Math.max(updatedAt, currentTs));
+    },
+    [reconcileArtworkIndexedDb]
+  );
 
   const scheduleExpressSyncMirror = useCallback(
     (overridePayload?: AquariumSyncPayload, immediate: boolean = false) => {
@@ -1184,9 +1249,9 @@ export default function App() {
     [customSyncEndpoint, isAdminLoggedIn]
   );
 
-  const runDirectFirestoreMutation = useCallback(
+  const runDirectCloudMutation = useCallback(
     async (
-      task: () => Promise<void>,
+      task: (user: User) => Promise<void>,
       options?: {
         mirrorPayload?: AquariumSyncPayload;
         successMessage?: string;
@@ -1199,16 +1264,26 @@ export default function App() {
         scheduleExpressSyncMirror();
       }
 
+      if (!isFirebaseConfigured) {
+        setSyncStatus((prev) => ({
+          ...prev,
+          state: 'idle',
+          endpoint: 'localStorage (Chưa cấu hình Firebase)',
+          message: 'Đã lưu cục bộ — cần cấu hình Firebase để đồng bộ đa thiết bị',
+        }));
+        return false;
+      }
+
       if (!firebaseUser || !isFirebaseAdmin) {
         setSyncStatus((prev) => ({
           ...prev,
           state: 'idle',
-          endpoint: 'localStorage (Chưa đăng nhập Google Admin)',
-          message: 'Đã lưu trên máy — cần Đăng nhập Google (Firebase) để đồng bộ Cloud',
+          endpoint: 'localStorage (Chưa đăng nhập Admin Firebase)',
+          message: 'Đã lưu trên máy — cần Đăng nhập Admin Firebase (Email + Mật khẩu) để đồng bộ Cloud',
         }));
         showSyncToast(
           'error',
-          'Đã lưu trên máy này, nhưng CHƯA lên Cloud! Hãy bấm Trái tim Vàng -> Đăng nhập Google (Firebase) để đồng bộ sang mọi thiết bị.',
+          'Đã lưu trên máy này, nhưng CHƯA lên Cloud! Hãy mở Trái tim Vàng -> Đăng nhập Admin Firebase để đồng bộ sang mọi thiết bị.',
           6500
         );
         return false;
@@ -1228,49 +1303,51 @@ export default function App() {
         return false;
       }
 
-      setSyncStatus((prev) => ({
-        ...prev,
-        state: 'syncing',
-        endpoint: 'Firebase Firestore',
-        message: 'Đang đồng bộ...',
-      }));
-
-      try {
-        await task();
-        options?.onSuccess?.();
-        const ts = Date.now();
-        setLastLocalSyncTimestamp(ts);
-        setSyncStatus({
-          state: 'synced',
-          lastSyncedAt: ts,
-          endpoint: 'Firebase Firestore',
-          message: options?.successMessage || 'Đã đồng bộ thành công',
-        });
-        if (options?.successMessage) {
-          showSyncToast('synced', options.successMessage, 2800);
-        }
-        return true;
-      } catch (err) {
-        const parsed = parseFirestoreErrorMessage(err);
-        let friendlyError = 'Lưu lên Cloud chưa thành công — đã giữ an toàn trên máy để đồng bộ lại.';
-        if (parsed.isQuotaExceeded) {
-          friendlyError =
-            'Firestore đang vượt hạn mức miễn phí (Quota exceeded) — dữ liệu vẫn giữ an toàn trên máy.';
-        } else if (parsed.isPermissionDenied) {
-          friendlyError =
-            `Thiếu quyền ghi Firestore — hãy kiểm tra tài khoản Google Admin (${FIREBASE_ADMIN_EMAIL}) và thử lại.`;
-        }
+      return runSerializedSync(async () => {
         setSyncStatus((prev) => ({
           ...prev,
-          state: isBrowserOnline() ? 'error' : 'offline',
-          endpoint: 'Firebase Firestore',
-          message: friendlyError,
+          state: 'syncing',
+          endpoint: 'Firebase Cloud Firestore',
+          message: 'Đang đồng bộ...',
         }));
-        showSyncToast('error', friendlyError, 6000);
-        return false;
-      }
+
+        try {
+          await task(firebaseUser);
+          options?.onSuccess?.();
+          const ts = Date.now();
+          lastDirectMutationFinishedAtRef.current = ts;
+          setLastLocalSyncTimestamp(ts);
+          setSyncStatus({
+            state: 'synced',
+            lastSyncedAt: ts,
+            endpoint: 'Firebase Cloud Firestore',
+            message: options?.successMessage || 'Đã đồng bộ thành công',
+          });
+          if (options?.successMessage) {
+            showSyncToast('synced', options.successMessage, 2800);
+          }
+          return true;
+        } catch (err) {
+          const friendlyError = formatFirestoreWriteErrorVi(err);
+          setSyncStatus((prev) => ({
+            ...prev,
+            state: isBrowserOnline() ? 'error' : 'offline',
+            endpoint: 'Firebase Cloud Firestore',
+            message: friendlyError,
+          }));
+          showSyncToast('error', friendlyError, 6000);
+          return false;
+        }
+      });
     },
-    [firebaseUser, isAdminLoggedIn, isFirebaseAdmin, scheduleExpressSyncMirror, showSyncToast]
+    [
+      firebaseUser,
+      isAdminLoggedIn,
+      isFirebaseAdmin,
+      runSerializedSync,
+      scheduleExpressSyncMirror,
+      showSyncToast,
+    ]
   );
 
   const handleUpdateTitle = useCallback(
@@ -1280,19 +1357,18 @@ export default function App() {
       latestPayloadRef.current = { ...latestPayloadRef.current, siteTitles: next };
       const mirrorPayload = { ...latestPayloadRef.current, siteTitles: next };
       markConfigKeysDirty(['siteTitles']);
-      void runDirectFirestoreMutation(
-        async () => {
-          if (!firebaseUser) return;
-          await saveAquariumConfigInFirestore({ siteTitles: next }, firebaseUser, mirrorPayload);
+      void runDirectCloudMutation(
+        async (user) => {
+          await saveAquariumConfigInFirestore({ siteTitles: next }, user, mirrorPayload);
         },
         {
           mirrorPayload,
-          successMessage: 'Đã lưu tiêu đề lên Firebase',
+          successMessage: 'Đã lưu tiêu đề lên Firebase Cloud Firestore',
           onSuccess: () => clearConfigKeysDirty(['siteTitles']),
         }
       );
     },
-    [clearConfigKeysDirty, firebaseUser, markConfigKeysDirty, runDirectFirestoreMutation]
+    [clearConfigKeysDirty, markConfigKeysDirty, runDirectCloudMutation]
   );
 
   const handleUpdateSiteTitles = useCallback(
@@ -1301,23 +1377,18 @@ export default function App() {
       const mirrorPayload = { ...latestPayloadRef.current, siteTitles: nextTitles };
       latestPayloadRef.current = mirrorPayload;
       markConfigKeysDirty(['siteTitles']);
-      void runDirectFirestoreMutation(
-        async () => {
-          if (!firebaseUser) return;
-          await saveAquariumConfigInFirestore(
-            { siteTitles: nextTitles },
-            firebaseUser,
-            mirrorPayload
-          );
+      void runDirectCloudMutation(
+        async (user) => {
+          await saveAquariumConfigInFirestore({ siteTitles: nextTitles }, user, mirrorPayload);
         },
         {
           mirrorPayload,
-          successMessage: 'Đã lưu toàn bộ tiêu đề lên Firebase',
+          successMessage: 'Đã lưu toàn bộ tiêu đề lên Firebase Cloud Firestore',
           onSuccess: () => clearConfigKeysDirty(['siteTitles']),
         }
       );
     },
-    [clearConfigKeysDirty, firebaseUser, markConfigKeysDirty, runDirectFirestoreMutation]
+    [clearConfigKeysDirty, markConfigKeysDirty, runDirectCloudMutation]
   );
 
   const handleResetSiteTitles = useCallback(() => {
@@ -1326,38 +1397,64 @@ export default function App() {
     const mirrorPayload = { ...latestPayloadRef.current, siteTitles: reset };
     latestPayloadRef.current = mirrorPayload;
     markConfigKeysDirty(['siteTitles']);
-    void runDirectFirestoreMutation(
-      async () => {
-        if (!firebaseUser) return;
-        await saveAquariumConfigInFirestore({ siteTitles: reset }, firebaseUser, mirrorPayload);
+    void runDirectCloudMutation(
+      async (user) => {
+        await saveAquariumConfigInFirestore({ siteTitles: reset }, user, mirrorPayload);
       },
       {
         mirrorPayload,
-        successMessage: 'Đã khôi phục tiêu đề mặc định lên Firebase',
+        successMessage: 'Đã khôi phục tiêu đề mặc định lên Firebase Cloud Firestore',
         onSuccess: () => clearConfigKeysDirty(['siteTitles']),
       }
     );
-  }, [clearConfigKeysDirty, firebaseUser, markConfigKeysDirty, runDirectFirestoreMutation]);
+  }, [clearConfigKeysDirty, markConfigKeysDirty, runDirectCloudMutation]);
 
   const refreshIdeas = useCallback(async () => {
     if (!isBrowserOnline()) return;
     setIsRefreshingIdeas(true);
     try {
-      const cloudIdeas = await fetchIdeasFromCloud();
-      if (cloudIdeas) {
-        const deletedIdeas = new Set(pendingSyncRef.current.deletedIdeaIds);
+      const fbIdeas = isFirebaseConfigured
+        ? await fetchIdeasFromFirestore(isFirebaseAdmin, firebaseUser)
+        : null;
+      if (fbIdeas !== null) {
+        const pending = pendingSyncRef.current;
+        const deletedIdeas = new Set(pending.deletedIdeaIds);
         setSubmittedIdeas((prev) => {
-          const merged = mergeIdeasLists(cloudIdeas, prev).filter(
-            (item) => !deletedIdeas.has(item.id)
-          );
+          const merged = mergeCollectionWithPending<IdeaSubmission>(
+            fbIdeas,
+            prev,
+            pending.ideaIds,
+            pending.deletedIdeaIds,
+            (remoteIdea, localIdea) => ({
+              ...remoteIdea,
+              ...localIdea,
+              likes: Math.max(remoteIdea.likes || 0, localIdea.likes || 0),
+              adminComments: mergeCommentsById(remoteIdea.adminComments, localIdea.adminComments),
+            })
+          ).filter((item) => !deletedIdeas.has(item.id));
           latestPayloadRef.current = { ...latestPayloadRef.current, submittedIdeas: merged };
           return merged;
         });
+        return;
+      }
+
+      if (isExpressApiAvailableRef.current !== false) {
+        const cloudIdeas = await fetchIdeasFromCloud();
+        if (cloudIdeas) {
+          const deletedIdeas = new Set(pendingSyncRef.current.deletedIdeaIds);
+          setSubmittedIdeas((prev) => {
+            const merged = mergeIdeasLists(cloudIdeas, prev).filter(
+              (item) => !deletedIdeas.has(item.id)
+            );
+            latestPayloadRef.current = { ...latestPayloadRef.current, submittedIdeas: merged };
+            return merged;
+          });
+        }
       }
     } finally {
       setIsRefreshingIdeas(false);
     }
-  }, []);
+  }, [firebaseUser, isFirebaseAdmin]);
 
   useEffect(() => {
     if (activeFolder === 'idea') {
@@ -1389,51 +1486,57 @@ export default function App() {
           showSyncToast('syncing', 'Đang đồng bộ...');
         }
 
-        let firestoreReachable = false;
-        let firestorePulled = false;
-        let firestoreErrorMsg: string | null = null;
+        let firebaseReachable = false;
+        let firebasePulled = false;
+        let firebaseErrorMsg: string | null = null;
         let latestRemoteTs = getLastLocalSyncTimestamp();
         let mergedRemotePayload: AquariumSyncPayload | null = null;
 
-        // 1. ALWAYS pull server-first from Cloud Firestore BEFORE any write or /api/sync fallback
-        try {
-          const fbRes = await pullAquariumFromFirestore(isFirebaseAdmin, firebaseUser);
-          firestoreReachable = fbRes.reachable;
-          if (fbRes.hasRemoteData) {
-            const merged = mergeAquariumPayloadWithRemote(
-              fbRes.payload,
-              latestPayloadRef.current,
-              pendingSyncRef.current
-            );
-            mergedRemotePayload = merged;
-            latestRemoteTs = Math.max(fbRes.updatedAt, Date.now());
-            applySyncedPayload(merged, fbRes.updatedAt);
-            firestorePulled = true;
-          }
+        // 1. ALWAYS pull server-first from Firebase Cloud Firestore BEFORE any write or /api/sync fallback
+        if (isFirebaseConfigured) {
+          try {
+            const pullStartEpoch = mutationEpochRef.current;
+            const fbRes = await pullAquariumFromFirestore(isFirebaseAdmin, firebaseUser);
+            firebaseReachable = fbRes.reachable;
+            if (fbRes.hasRemoteData && mutationEpochRef.current === pullStartEpoch) {
+              const merged = mergeAquariumPayloadWithRemote(
+                fbRes.payload,
+                latestPayloadRef.current,
+                pendingSyncRef.current
+              );
+              mergedRemotePayload = merged;
+              latestRemoteTs = Math.max(fbRes.updatedAt, Date.now());
+              applySyncedPayload(merged, fbRes.updatedAt);
+              firebasePulled = true;
+            }
 
-          // Flush ONLY locally queued pending changes safely without deleting remote items
-          if (firebaseUser && isFirebaseAdmin && hasAnyPendingSync(pendingSyncRef.current)) {
-            const pendingSnapshot = pendingSyncRef.current;
-            const flushedPayload = mergedRemotePayload ?? latestPayloadRef.current;
-            const flushedTs = await flushPendingSyncToFirestore(
-              flushedPayload,
-              pendingSnapshot,
-              firebaseUser
-            );
-            clearFlushedPendingSync(pendingSnapshot);
-            latestRemoteTs = Math.max(latestRemoteTs, flushedTs);
-            setLastLocalSyncTimestamp(latestRemoteTs);
-            firestorePulled = true;
-            scheduleExpressSyncMirror(flushedPayload, true);
-          }
-        } catch (fbErr) {
-          const parsed = parseFirestoreErrorMessage(fbErr);
-          if (parsed.isQuotaExceeded) {
-            firestoreErrorMsg = 'Firestore đang vượt hạn mức (Quota exceeded).';
-          } else if (parsed.isPermissionDenied) {
-            firestoreErrorMsg = 'Thiếu quyền truy cập Firestore.';
-          } else if (!parsed.isOfflineOrNetwork) {
-            firestoreErrorMsg = 'Không thể kết nối Firestore lúc này.';
+            // Flush ONLY locally queued pending changes safely without deleting remote items
+            if (firebaseUser && isFirebaseAdmin && hasAnyPendingSync(pendingSyncRef.current)) {
+              const pendingSnapshot = pendingSyncRef.current;
+              const flushedPayload = mergedRemotePayload ?? latestPayloadRef.current;
+              const flushedTs = await flushPendingSyncToFirestore(
+                flushedPayload,
+                pendingSnapshot,
+                firebaseUser
+              );
+              clearFlushedPendingSync(pendingSnapshot);
+              latestRemoteTs = Math.max(latestRemoteTs, flushedTs);
+              setLastLocalSyncTimestamp(latestRemoteTs);
+              firebasePulled = true;
+              scheduleExpressSyncMirror(flushedPayload, true);
+            }
+          } catch (fbErr) {
+            const parsed = parseFirestoreErrorMessage(fbErr);
+            if (parsed.isServiceDisabled) {
+              firebaseErrorMsg =
+                'Cloud Firestore chưa được bật hoặc API key chưa được cấp quyền Cloud Firestore API trong Firebase/Google Cloud Console.';
+            } else if (parsed.isQuotaExceeded) {
+              firebaseErrorMsg = 'Firebase Firestore đang tạm vượt giới hạn hạn mức (Quota exceeded).';
+            } else if (parsed.isPermissionDenied) {
+              firebaseErrorMsg = 'Thiếu quyền truy cập Cloud Firestore (Firestore Rules).';
+            } else if (!parsed.isOfflineOrNetwork) {
+              firebaseErrorMsg = 'Không thể kết nối Cloud Firestore lúc này.';
+            }
           }
         }
 
@@ -1445,7 +1548,7 @@ export default function App() {
         const shouldSkipMissingExpress =
           customSyncEndpoint === DEFAULT_SYNC_ENDPOINT &&
           isExpressApiAvailableRef.current === false;
-        if (!firestorePulled && !shouldSkipMissingExpress) {
+        if (!firebasePulled && !shouldSkipMissingExpress) {
           res = await pullCloudSnapshot(customSyncEndpoint);
           if (customSyncEndpoint === DEFAULT_SYNC_ENDPOINT) {
             if (res.status === 404) {
@@ -1471,34 +1574,33 @@ export default function App() {
           }
         }
 
-        // 3. Refresh /api/ideas feed only when Express API is available
-        if (isExpressApiAvailableRef.current !== false) {
+        if (!firebasePulled && isExpressApiAvailableRef.current !== false) {
           await refreshIdeas();
         }
 
         const pendingCountNow = countPendingSyncItems(pendingSyncRef.current);
 
-        if (firestoreErrorMsg) {
+        if (firebaseErrorMsg) {
           setSyncStatus((prev) => ({
             ...prev,
             state: 'error',
-            endpoint: 'Firebase Firestore',
-            message: firestoreErrorMsg,
+            endpoint: 'Firebase Cloud Firestore',
+            message: firebaseErrorMsg,
           }));
           if (showUserFeedback) {
-            showSyncToast('error', firestoreErrorMsg, 4500);
+            showSyncToast('error', firebaseErrorMsg, 5000);
           }
           return false;
         }
 
-        if (firestorePulled || firestoreReachable) {
+        if (firebasePulled || firebaseReachable) {
           const finalTs = latestRemoteTs || Date.now();
           if (isAdminLoggedIn && !isFirebaseAdmin && pendingCountNow > 0) {
-            const msg = `Đang có ${pendingCountNow} thay đổi trên máy chưa lên Cloud — hãy Đăng nhập Google Admin!`;
+            const msg = `Đang có ${pendingCountNow} thay đổi trên máy chưa lên Cloud — hãy Đăng nhập Admin Firebase!`;
             setSyncStatus({
               state: 'idle',
               lastSyncedAt: finalTs,
-              endpoint: 'Firebase Firestore',
+              endpoint: 'Firebase Cloud Firestore',
               message: msg,
             });
             if (showUserFeedback) {
@@ -1509,7 +1611,7 @@ export default function App() {
           setSyncStatus({
             state: 'synced',
             lastSyncedAt: finalTs,
-            endpoint: 'Firebase Firestore',
+            endpoint: 'Firebase Cloud Firestore',
             message: 'Đã đồng bộ thành công',
           });
           if (showUserFeedback) {
@@ -1608,9 +1710,9 @@ export default function App() {
 
         try {
           let finalPayload = localDraft;
-          let firestoreSaved = false;
+          let firebaseSaved = false;
 
-          if (firebaseUser && isFirebaseAdmin) {
+          if (isFirebaseConfigured && firebaseUser && isFirebaseAdmin) {
             const pendingSnapshot = pendingSyncRef.current;
             const currentDraft = overridePayload ?? latestPayloadRef.current;
             // ALWAYS read latest server state first and merge safely before non-destructive push
@@ -1643,7 +1745,7 @@ export default function App() {
             }
             clearFlushedPendingSync(pendingSnapshot);
             setLastLocalSyncTimestamp(fbTs);
-            firestoreSaved = true;
+            firebaseSaved = true;
           }
 
           let res: Awaited<ReturnType<typeof pushCloudSnapshot>> = { ok: false };
@@ -1666,13 +1768,13 @@ export default function App() {
             }
           }
 
-          if (firestoreSaved || (res.ok && res.snapshot)) {
-            const ts = (firestoreSaved ? getLastLocalSyncTimestamp() : res.snapshot?.updatedAt) || Date.now();
+          if (firebaseSaved || (res.ok && res.snapshot)) {
+            const ts = (firebaseSaved ? getLastLocalSyncTimestamp() : res.snapshot?.updatedAt) || Date.now();
             setLastLocalSyncTimestamp(ts);
             setSyncStatus({
               state: 'synced',
               lastSyncedAt: ts,
-              endpoint: firestoreSaved ? 'Firebase Firestore' : customSyncEndpoint,
+              endpoint: firebaseSaved ? 'Firebase Cloud Firestore' : customSyncEndpoint,
               message: 'Đã đồng bộ thành công',
             });
             if (options?.showToast) {
@@ -1681,30 +1783,28 @@ export default function App() {
             return true;
           }
 
-          const needsGoogleAuthMsg = !firebaseUser || !isFirebaseAdmin
-            ? 'Cần Đăng nhập Google Admin (Firebase) để đồng bộ lên Cloud giữa các thiết bị!'
-            : 'Lưu Cloud chưa thành công, đã giữ bản cục bộ';
+          const needsAuthMsg =
+            !isFirebaseConfigured
+              ? 'Chưa cấu hình Firebase — dữ liệu đang lưu cục bộ.'
+              : !firebaseUser || !isFirebaseAdmin
+              ? 'Cần Đăng nhập Admin Firebase (Email + Mật khẩu) để đồng bộ lên Cloud giữa các thiết bị!'
+              : 'Lưu Cloud chưa thành công, đã giữ bản cục bộ';
 
           setSyncStatus((prev) => ({
             ...prev,
             state: res.offline ? 'offline' : 'error',
-            message: res.offline ? 'Ngoại tuyến · Lưu localStorage' : needsGoogleAuthMsg,
+            message: res.offline ? 'Ngoại tuyến · Lưu localStorage' : needsAuthMsg,
           }));
           if (options?.showToast) {
-            showSyncToast('error', needsGoogleAuthMsg, 5500);
+            showSyncToast('error', needsAuthMsg, 5500);
           }
           return false;
         } catch (err) {
-          const parsed = parseFirestoreErrorMessage(err);
-          const errMsg = parsed.isQuotaExceeded
-            ? 'Firestore đang vượt hạn mức (Quota exceeded) — đã giữ bản cục bộ.'
-            : parsed.isPermissionDenied
-            ? `Thiếu quyền ghi Firestore — hãy kiểm tra tài khoản Google Admin (${FIREBASE_ADMIN_EMAIL}).`
-            : 'Lưu Cloud chưa thành công — đã giữ bản cục bộ.';
+          const errMsg = formatFirestoreWriteErrorVi(err);
           setSyncStatus((prev) => ({
             ...prev,
             state: 'error',
-            endpoint: 'Firebase Firestore',
+            endpoint: 'Firebase Cloud Firestore',
             message: errMsg,
           }));
           if (options?.showToast) {
@@ -1742,22 +1842,36 @@ export default function App() {
     }
     const snapshotBeforeLogout = latestPayloadRef.current;
     const pendingBeforeLogout = pendingSyncRef.current;
+    const currentFirebaseUser = firebaseUser;
+    const currentIsFirebaseAdmin = isFirebaseAdmin;
     setIsAdminLoggedIn(false);
     setIsEditMode(false);
-    if (firebaseUser && isFirebaseAdmin && hasAnyPendingSync(pendingBeforeLogout)) {
+    setFirebaseAuthError(null);
+
+    if (isFirebaseConfigured && currentFirebaseUser && currentIsFirebaseAdmin) {
       void runSerializedSync(async () => {
-        try {
-          const fbRes = await pullAquariumFromFirestore(true, firebaseUser);
-          const merged = fbRes.hasRemoteData
-            ? mergeAquariumPayloadWithRemote(fbRes.payload, snapshotBeforeLogout, pendingBeforeLogout)
-            : snapshotBeforeLogout;
-          await flushPendingSyncToFirestore(merged, pendingBeforeLogout, firebaseUser);
-          clearFlushedPendingSync(pendingBeforeLogout);
-        } catch {
-          // Keep pending in localStorage for next login
+        if (hasAnyPendingSync(pendingBeforeLogout)) {
+          try {
+            const fbRes = await pullAquariumFromFirestore(true, currentFirebaseUser);
+            const merged = fbRes.hasRemoteData
+              ? mergeAquariumPayloadWithRemote(fbRes.payload, snapshotBeforeLogout, pendingBeforeLogout)
+              : snapshotBeforeLogout;
+            await flushPendingSyncToFirestore(merged, pendingBeforeLogout, currentFirebaseUser);
+            clearFlushedPendingSync(pendingBeforeLogout);
+          } catch {
+            // Keep pending in localStorage for next login
+          }
         }
+        await signOutFirebase();
+        setFirebaseUser(null);
+        setIsFirebaseAdmin(false);
       });
+    } else if (currentFirebaseUser) {
+      void signOutFirebase();
+      setFirebaseUser(null);
+      setIsFirebaseAdmin(false);
     }
+
     if (isExpressApiAvailableRef.current !== false || customSyncEndpoint !== DEFAULT_SYNC_ENDPOINT) {
       void pushCloudSnapshot(snapshotBeforeLogout, ADMIN_DEFAULT_PASSWORD, customSyncEndpoint);
     }
@@ -1808,6 +1922,7 @@ export default function App() {
           scenarioIds: sanitized.roleplayScenarios.map((s) => s.id),
           noteIds: sanitized.characterNotes.map((n) => n.id),
           artworkIds: sanitized.artworks.map((a) => a.id),
+          ideaIds: sanitized.submittedIdeas.map((i) => i.id),
           dirtyConfigKeys: [
             'announcement',
             'announcementHistory',
@@ -1829,13 +1944,43 @@ export default function App() {
     [applySyncedPayload, commitPendingSync, isAdminLoggedIn, pushLatestSnapshotNow]
   );
 
-  const handleFirebaseSignIn = useCallback(async () => {
-    setFirebaseAuthError(null);
-    showSyncToast('syncing', 'Đang kết nối & đồng bộ Firebase...');
-    try {
-      const user = await signInWithGoogle();
-      const adminOk = await checkFirestoreAdminAccess(user);
-      if (adminOk) {
+  const handleFirebaseSignIn = useCallback(
+    async (email: string, password: string) => {
+      setFirebaseAuthError(null);
+      showSyncToast('syncing', 'Đang đăng nhập & đồng bộ Firebase...');
+      try {
+        const user = await signInFirebaseWithEmailPassword(email, password);
+        if (!user.emailVerified) {
+          const sent = await sendAdminEmailVerification(user);
+          await signOutFirebase();
+          setFirebaseUser(null);
+          setIsFirebaseAdmin(false);
+          const verifyMsg = sent
+            ? `Tài khoản ${user.email || ''} đã đăng nhập nhưng email chưa được xác minh. Hệ thống vừa gửi link xác minh vào hộp thư của bạn — vui lòng mở email xác minh rồi đăng nhập lại!`
+            : `Tài khoản ${user.email || ''} chưa xác minh email (emailVerified = false). Vui lòng xác minh email rồi đăng nhập lại.`;
+          setFirebaseAuthError(verifyMsg);
+          showSyncToast('error', verifyMsg, 6500);
+          return;
+        }
+
+        const adminOk = await checkFirestoreAdminAccess(user);
+        if (!adminOk) {
+          await signOutFirebase();
+          setFirebaseUser(null);
+          setIsFirebaseAdmin(false);
+          const deniedMsg = `Tài khoản ${user.email || ''} không có quyền Admin Firebase (chỉ cho phép ${FIREBASE_ADMIN_EMAIL} hoặc UID trong collection admins).`;
+          setFirebaseAuthError(deniedMsg);
+          showSyncToast('error', deniedMsg, 5500);
+          return;
+        }
+
+        try {
+          await ensureFirebaseUserProfile(user);
+        } catch {
+          // Non-fatal profile metadata sync
+        }
+
+        setFirebaseUser(user);
         setIsFirebaseAdmin(true);
         setIsAdminLoggedIn(true);
         setIsEditMode(true);
@@ -1853,7 +1998,7 @@ export default function App() {
             setSyncStatus({
               state: 'synced',
               lastSyncedAt: ts,
-              endpoint: 'Firebase Firestore',
+              endpoint: 'Firebase Cloud Firestore',
               message: 'Đã đồng bộ thành công',
             });
             showSyncToast('synced', 'Đã đồng bộ thành công!', 3500);
@@ -1881,32 +2026,27 @@ export default function App() {
             setSyncStatus({
               state: 'synced',
               lastSyncedAt: Math.max(finalTs, Date.now()),
-              endpoint: 'Firebase Firestore',
+              endpoint: 'Firebase Cloud Firestore',
               message: 'Đã đồng bộ thành công',
             });
             showSyncToast('synced', 'Đã đồng bộ thành công!', 3500);
           }
         });
-      } else {
-        setFirebaseAuthError(
-          `Tài khoản ${user.email || ''} đã kết nối nhưng không có quyền Admin Firebase (cần ${FIREBASE_ADMIN_EMAIL}).`
-        );
-        setSyncBannerNotice(null);
-      }
-    } catch (err) {
-      const friendlyMsg = formatFirebaseAuthErrorVi(err);
-      const rawMsg = err instanceof Error ? err.message : '';
-      if (!rawMsg.includes('popup-closed-by-user')) {
+      } catch (err) {
+        const parsed = parseFirestoreErrorMessage(err);
+        const friendlyMsg =
+          parsed.isServiceDisabled || parsed.isPermissionDenied || parsed.isQuotaExceeded
+            ? formatFirestoreWriteErrorVi(err)
+            : formatFirebaseAuthErrorVi(err);
         setFirebaseAuthError(friendlyMsg);
         showSyncToast('error', friendlyMsg, 5500);
-      } else {
-        setSyncBannerNotice(null);
       }
-    }
-  }, [applySyncedPayload, clearFlushedPendingSync, customSyncEndpoint, runSerializedSync, showSyncToast]);
+    },
+    [applySyncedPayload, clearFlushedPendingSync, customSyncEndpoint, runSerializedSync, showSyncToast]
+  );
 
   const handleFirebaseSignOut = useCallback(async () => {
-    await signOutGoogle();
+    await signOutFirebase();
     setFirebaseUser(null);
     setIsFirebaseAdmin(false);
     setFirebaseAuthError(null);
@@ -1916,67 +2056,64 @@ export default function App() {
   useEffect(() => {
     const unsubscribe = subscribeAuthChanges(async (user) => {
       setFirebaseUser(user);
-      setIsFirebaseAuthReady(true);
-      if (user && user.emailVerified) {
-        try {
-          await ensureFirebaseUserProfile(user);
-        } catch (err) {
-          console.warn('Could not sync Firebase user profile', err);
-        }
-        const adminOk = isFirebaseAdminUser(user) || (await checkFirestoreAdminAccess(user));
-        setIsFirebaseAdmin(adminOk);
-        if (adminOk) {
-          setIsAdminLoggedIn(true);
-          await runSerializedSync(async () => {
-            try {
-              const fbRes = await pullAquariumFromFirestore(true, user);
-              const pendingSnapshot = pendingSyncRef.current;
-              const localDraft = latestPayloadRef.current;
-              const merged = fbRes.hasRemoteData
-                ? mergeAquariumPayloadWithRemote(fbRes.payload, localDraft, pendingSnapshot)
-                : localDraft;
-              if (fbRes.hasRemoteData) {
-                applySyncedPayload(merged, fbRes.updatedAt);
-              }
-              if (hasAnyPendingSync(pendingSnapshot)) {
-                const flushedTs = await flushPendingSyncToFirestore(
-                  merged,
-                  pendingSnapshot,
-                  user
-                );
-                clearFlushedPendingSync(pendingSnapshot);
-                setLastLocalSyncTimestamp(flushedTs);
-              }
-              setSyncStatus({
-                state: 'synced',
-                lastSyncedAt: Math.max(fbRes.updatedAt, Date.now()),
-                endpoint: 'Firebase Firestore',
-                message: 'Đã đồng bộ thành công',
+      try {
+        if (user) {
+          const adminOk = await checkFirestoreAdminAccess(user);
+          setIsFirebaseAdmin(adminOk);
+          if (adminOk) {
+            setIsAdminLoggedIn(true);
+            if (isFirebaseConfigured) {
+              await runSerializedSync(async () => {
+                try {
+                  const pullStartEpoch = mutationEpochRef.current;
+                  const fbRes = await pullAquariumFromFirestore(true, user);
+                  const pendingSnapshot = pendingSyncRef.current;
+                  const localDraft = latestPayloadRef.current;
+                  const merged =
+                    fbRes.hasRemoteData && mutationEpochRef.current === pullStartEpoch
+                      ? mergeAquariumPayloadWithRemote(fbRes.payload, localDraft, pendingSnapshot)
+                      : localDraft;
+                  if (fbRes.hasRemoteData && mutationEpochRef.current === pullStartEpoch) {
+                    applySyncedPayload(merged, fbRes.updatedAt);
+                  }
+                  if (hasAnyPendingSync(pendingSnapshot)) {
+                    const flushedTs = await flushPendingSyncToFirestore(
+                      merged,
+                      pendingSnapshot,
+                      user
+                    );
+                    lastDirectMutationFinishedAtRef.current = flushedTs;
+                    clearFlushedPendingSync(pendingSnapshot);
+                    setLastLocalSyncTimestamp(flushedTs);
+                  }
+                  setSyncStatus({
+                    state: 'synced',
+                    lastSyncedAt: Math.max(fbRes.updatedAt, Date.now()),
+                    endpoint: 'Firebase Cloud Firestore',
+                    message: 'Đã đồng bộ thành công',
+                  });
+                } catch (err) {
+                  const parsed = parseFirestoreErrorMessage(err);
+                  if (parsed.isServiceDisabled || parsed.isPermissionDenied || parsed.isQuotaExceeded) {
+                    showSyncToast('error', formatFirestoreWriteErrorVi(err), 5000);
+                  }
+                }
               });
-            } catch (err) {
-              const parsed = parseFirestoreErrorMessage(err);
-              if (parsed.isPermissionDenied || parsed.isQuotaExceeded) {
-                showSyncToast(
-                  'error',
-                  parsed.isQuotaExceeded
-                    ? 'Firestore đang vượt hạn mức (Quota exceeded).'
-                    : 'Thiếu quyền đồng bộ Firestore — kiểm tra Security Rules hoặc tài khoản Google Admin.',
-                  5000
-                );
-              }
             }
-          });
+          }
+        } else {
+          setIsFirebaseAdmin(false);
         }
-      } else {
-        setIsFirebaseAdmin(false);
+      } finally {
+        setIsFirebaseAuthReady(true);
       }
     });
     return () => unsubscribe();
   }, [applySyncedPayload, clearFlushedPendingSync, runSerializedSync, showSyncToast]);
 
-  // Real-time Firebase Firestore listener for ALL devices (never drops patches due to stale local timestamps)
+  // Real-time Cloud Firestore snapshot listeners for ALL devices
   useEffect(() => {
-    if (!isFirebaseAuthReady) return;
+    if (!isFirebaseAuthReady || !isFirebaseConfigured) return;
     const unsubscribe = subscribeAquariumRealtime(
       firebaseUser,
       isFirebaseAdmin,
@@ -1986,20 +2123,18 @@ export default function App() {
           ...prev,
           state: 'synced',
           lastSyncedAt: Math.max(updatedAt, prev.lastSyncedAt),
-          endpoint: 'Firebase Firestore',
+          endpoint: 'Firebase Cloud Firestore',
           message: 'Đã đồng bộ thành công',
         }));
       },
       (err) => {
         const parsed = parseFirestoreErrorMessage(err);
-        if (parsed.isPermissionDenied || parsed.isQuotaExceeded) {
+        if (parsed.isServiceDisabled || parsed.isPermissionDenied || parsed.isQuotaExceeded) {
           setSyncStatus((prev) => ({
             ...prev,
             state: 'error',
-            endpoint: 'Firebase Firestore',
-            message: parsed.isQuotaExceeded
-              ? 'Firestore đang vượt hạn mức (Quota exceeded).'
-              : 'Lỗi quyền đọc đồng bộ realtime từ Firestore.',
+            endpoint: 'Firebase Cloud Firestore',
+            message: formatFirestoreWriteErrorVi(err),
           }));
         }
       }
@@ -2032,9 +2167,9 @@ export default function App() {
     return () => unsubscribe();
   }, [customSyncEndpoint, applySyncedPayload]);
 
-  // Sync per-user character like receipts from Firestore when authenticated
+  // Sync per-user character like receipts when signed into Firebase
   useEffect(() => {
-    if (!isFirebaseAuthReady || !firebaseUser || !firebaseUser.emailVerified || characters.length === 0) {
+    if (!isFirebaseAuthReady || !isFirebaseConfigured || !firebaseUser?.emailVerified || characters.length === 0) {
       return;
     }
     let cancelled = false;
@@ -2049,6 +2184,24 @@ export default function App() {
       cancelled = true;
     };
   }, [isFirebaseAuthReady, firebaseUser, characters]);
+
+  // Sync per-user idea like receipts when signed into Firebase
+  useEffect(() => {
+    if (!isFirebaseAuthReady || !isFirebaseConfigured || !firebaseUser?.emailVerified || submittedIdeas.length === 0) {
+      return;
+    }
+    let cancelled = false;
+    void fetchUserLikedIdeaIdsFromFirestore(submittedIdeas, firebaseUser).then((remoteLiked) => {
+      if (cancelled || remoteLiked.length === 0) return;
+      setLikedIdeaIds((prev) => {
+        const merged = Array.from(new Set([...prev, ...remoteLiked]));
+        return merged.length === prev.length ? prev : merged;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isFirebaseAuthReady, firebaseUser, submittedIdeas]);
 
   const handlePullFromCloudRef = useRef(handlePullFromCloud);
   handlePullFromCloudRef.current = handlePullFromCloud;
@@ -2175,9 +2328,13 @@ export default function App() {
       const data = (await res.json()) as { previewUrl?: string | null };
       if (data.previewUrl && typeof data.previewUrl === 'string') {
         const resolvedUrl = data.previewUrl;
-        setWebMusic((prev) =>
-          prev.map((item) => (item.id === song.id ? { ...item, previewUrl: resolvedUrl } : item))
-        );
+        setWebMusic((prev) => {
+          const next = prev.map((item) =>
+            item.id === song.id ? { ...item, previewUrl: resolvedUrl } : item
+          );
+          latestPayloadRef.current = { ...latestPayloadRef.current, webMusic: next };
+          return next;
+        });
         return resolvedUrl;
       }
     } catch {
@@ -2276,7 +2433,9 @@ export default function App() {
   };
 
   const handleLikeCharacter = async (charId: string) => {
-    const targetChar = characters.find((c) => c.id === charId);
+    const targetChar = latestPayloadRef.current.characters.find((c) => c.id === charId);
+    const prevLikedIds = likedCharacterIds;
+    const prevLikes = targetChar ? Math.max(0, Math.floor(Number(targetChar.likes) || 0)) : 0;
     const { nextLikedIds, nextLiked, delta } = toggleSingleLikeId(likedCharacterIds, charId);
 
     setLikedCharacterIds(nextLikedIds);
@@ -2288,26 +2447,44 @@ export default function App() {
     if (selectedChar && selectedChar.id === charId) {
       setSelectedChar((prev) => (prev ? applyCharacterLikeDelta(prev, delta) : null));
     }
-    if (firebaseUser && firebaseUser.emailVerified && targetChar) {
-      const fbLikeRes = await likeCharacterInFirestore(targetChar, nextLiked);
-      if (fbLikeRes.ok && typeof fbLikeRes.likes === 'number') {
-        const canonicalLikes = fbLikeRes.likes;
-        setLikedCharacterIds((prev) =>
-          fbLikeRes.liked
-            ? Array.from(new Set([...prev, charId]))
-            : prev.filter((id) => id !== charId)
-        );
+
+    if (isFirebaseConfigured && firebaseUser?.emailVerified && targetChar) {
+      try {
+        const fbLikeRes = await likeCharacterInFirestore(targetChar, nextLiked);
+        if (fbLikeRes.ok && typeof fbLikeRes.likes === 'number') {
+          const canonicalLikes = fbLikeRes.likes;
+          setLikedCharacterIds((prev) =>
+            fbLikeRes.liked
+              ? Array.from(new Set([...prev, charId]))
+              : prev.filter((id) => id !== charId)
+          );
+          setCharacters((prev) => {
+            const next = prev.map((c) => (c.id === charId ? { ...c, likes: canonicalLikes } : c));
+            latestPayloadRef.current = { ...latestPayloadRef.current, characters: next };
+            return next;
+          });
+          setSelectedChar((prev) =>
+            prev && prev.id === charId ? { ...prev, likes: canonicalLikes } : prev
+          );
+          scheduleExpressSyncMirror();
+          return;
+        }
+      } catch (err) {
+        setLikedCharacterIds(prevLikedIds);
         setCharacters((prev) => {
-          const next = prev.map((c) => (c.id === charId ? { ...c, likes: canonicalLikes } : c));
+          const next = prev.map((c) => (c.id === charId ? { ...c, likes: prevLikes } : c));
           latestPayloadRef.current = { ...latestPayloadRef.current, characters: next };
           return next;
         });
         setSelectedChar((prev) =>
-          prev && prev.id === charId ? { ...prev, likes: canonicalLikes } : prev
+          prev && prev.id === charId ? { ...prev, likes: prevLikes } : prev
         );
+        showSyncToast('error', formatFirestoreWriteErrorVi(err), 4500);
+        return;
       }
-      scheduleExpressSyncMirror();
-    } else {
+    }
+
+    if (isExpressApiAvailableRef.current !== false) {
       const cloudRes = await toggleCharacterLikeInCloud(charId, nextLiked);
       if (cloudRes.ok && typeof cloudRes.likes === 'number') {
         const canonicalLikes = cloudRes.likes;
@@ -2323,15 +2500,19 @@ export default function App() {
     }
   };
 
-  const handleAddComment = (charId: string, author: string, content: string) => {
-    const targetChar = characters.find((c) => c.id === charId);
-    const newComment = {
+  const handleAddComment = async (
+    charId: string,
+    author: string,
+    content: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const targetChar = latestPayloadRef.current.characters.find((c) => c.id === charId);
+    const newComment: CommentItem = {
       id: `cmt_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
       author,
       content,
       createdAt: Date.now(),
     };
-    const nextChars = characters.map((c) =>
+    const nextChars = latestPayloadRef.current.characters.map((c) =>
       c.id === charId ? { ...c, comments: [...(c.comments || []), newComment] } : c
     );
     setCharacters(nextChars);
@@ -2341,12 +2522,52 @@ export default function App() {
         prev ? { ...prev, comments: [...(prev.comments || []), newComment] } : null
       );
     }
-    if (firebaseUser && firebaseUser.emailVerified && targetChar) {
-      void commentCharacterInFirestore(targetChar, newComment);
-      scheduleExpressSyncMirror({ ...latestPayloadRef.current, characters: nextChars });
-    } else {
-      void pushGuestEventToCloud({ type: 'comment', characterId: charId, comment: newComment });
+
+    if (isFirebaseConfigured && firebaseUser?.emailVerified && targetChar) {
+      try {
+        const serverComments = await commentCharacterInFirestore(targetChar, newComment);
+        if (Array.isArray(serverComments)) {
+          setCharacters((prev) => {
+            const synced = prev.map((c) =>
+              c.id === charId ? { ...c, comments: serverComments } : c
+            );
+            latestPayloadRef.current = { ...latestPayloadRef.current, characters: synced };
+            return synced;
+          });
+          setSelectedChar((prev) =>
+            prev && prev.id === charId ? { ...prev, comments: serverComments } : prev
+          );
+        }
+        scheduleExpressSyncMirror({ ...latestPayloadRef.current });
+        return { ok: true };
+      } catch (err) {
+        setCharacters((prev) => {
+          const rolledBack = prev.map((c) =>
+            c.id === charId
+              ? { ...c, comments: (c.comments || []).filter((cmt) => cmt.id !== newComment.id) }
+              : c
+          );
+          latestPayloadRef.current = { ...latestPayloadRef.current, characters: rolledBack };
+          return rolledBack;
+        });
+        setSelectedChar((prev) =>
+          prev && prev.id === charId
+            ? {
+                ...prev,
+                comments: (prev.comments || []).filter((cmt) => cmt.id !== newComment.id),
+              }
+            : prev
+        );
+        const errMsg = formatFirestoreWriteErrorVi(err);
+        showSyncToast('error', errMsg, 4500);
+        return { ok: false, error: errMsg };
+      }
     }
+
+    if (isExpressApiAvailableRef.current !== false) {
+      void pushGuestEventToCloud({ type: 'comment', characterId: charId, comment: { ...newComment } });
+    }
+    return { ok: true };
   };
 
   const handleAddCharacter = (
@@ -2364,14 +2585,13 @@ export default function App() {
     setCharacters(nextChars);
     latestPayloadRef.current = mirrorPayload;
     markItemPendingUpsert('character', newChar.id);
-    void runDirectFirestoreMutation(
-      async () => {
-        if (!firebaseUser) return;
-        await upsertCharacterInFirestore(newChar, firebaseUser);
+    void runDirectCloudMutation(
+      async (user) => {
+        await upsertCharacterInFirestore(newChar, user);
       },
       {
         mirrorPayload,
-        successMessage: `Đã lưu nhân vật "${newChar.name}" lên Firebase`,
+        successMessage: `Đã lưu nhân vật "${newChar.name}" lên Firebase Cloud Firestore`,
         onSuccess: () => clearItemPendingUpsert('character', newChar.id),
       }
     );
@@ -2388,13 +2608,13 @@ export default function App() {
       setSelectedChar(null);
     }
     markItemPendingDelete('character', id);
-    void runDirectFirestoreMutation(
+    void runDirectCloudMutation(
       async () => {
         await deleteCharacterInFirestore(id);
       },
       {
         mirrorPayload,
-        successMessage: 'Đã xóa nhân vật trên Firebase',
+        successMessage: 'Đã xóa nhân vật trên Firebase Cloud Firestore',
         onSuccess: () => clearItemPendingDelete('character', id),
       }
     );
@@ -2416,13 +2636,13 @@ export default function App() {
       prev && prev.id === charId ? { ...prev, adminNote: cleanNote || undefined } : prev
     );
     markItemPendingUpsert('character', charId);
-    void runDirectFirestoreMutation(
+    void runDirectCloudMutation(
       async () => {
         await updateCharacterAdminNoteInFirestore(charId, cleanNote, fallbackChar, isFirebaseAdmin);
       },
       {
         mirrorPayload,
-        successMessage: 'Đã cập nhật ghi chú nhân vật lên Firebase',
+        successMessage: 'Đã cập nhật ghi chú nhân vật lên Firebase Cloud Firestore',
         onSuccess: () => clearItemPendingUpsert('character', charId),
       }
     );
@@ -2456,7 +2676,7 @@ export default function App() {
         : prev
     );
     markItemPendingUpsert('character', charId);
-    void runDirectFirestoreMutation(
+    void runDirectCloudMutation(
       async () => {
         await updateCharacterCopyInFirestore(
           charId,
@@ -2468,21 +2688,26 @@ export default function App() {
       },
       {
         mirrorPayload,
-        successMessage: 'Đã lưu mô tả nhân vật lên Firebase',
+        successMessage: 'Đã lưu mô tả nhân vật lên Firebase Cloud Firestore',
         onSuccess: () => clearItemPendingUpsert('character', charId),
       }
     );
   };
 
   // Artwork handlers
-  const handleAddArtwork = async (newArt: Omit<Artwork, 'id' | 'createdAt'>) => {
+  const handleAddArtwork = async (
+    newArt: Omit<Artwork, 'id' | 'createdAt'>
+  ): Promise<{ ok: boolean; error?: string }> => {
     const art: Artwork = {
       ...newArt,
       id: `art_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
       createdAt: Date.now(),
     };
-    const updated = [art, ...latestPayloadRef.current.artworks];
+    const cacheArt: Artwork = art;
+    const prevArtworks = latestPayloadRef.current.artworks;
+    const updated = [cacheArt, ...prevArtworks];
     const mirrorPayload = { ...latestPayloadRef.current, artworks: updated };
+
     setArtworks(updated);
     latestPayloadRef.current = mirrorPayload;
     try {
@@ -2490,33 +2715,75 @@ export default function App() {
     } catch (e) {
       console.warn('Storage quota for artworks', e);
     }
-    await saveArtworkToDB(art);
-    if (firebaseUser && firebaseUser.emailVerified && isFirebaseAdmin) {
+    await saveArtworkToDB(cacheArt);
+
+    if (isFirebaseConfigured && firebaseUser && isFirebaseAdmin) {
       markItemPendingUpsert('artwork', art.id);
-      await runDirectFirestoreMutation(
-        async () => {
-          await upsertArtworkInFirestore(art, firebaseUser);
+      const synced = await runDirectCloudMutation(
+        async (user) => {
+          await upsertArtworkInFirestore(art, user);
         },
         {
           mirrorPayload,
-          successMessage: 'Đã lưu tranh lên Firebase',
+          successMessage: 'Đã lưu tranh lên Firebase Cloud Firestore',
           onSuccess: () => clearItemPendingUpsert('artwork', art.id),
         }
       );
-    } else {
-      if (firebaseUser && firebaseUser.emailVerified) {
-        void submitArtworkToFirestore(art);
+      if (!synced) {
+        clearItemPendingUpsert('artwork', art.id);
+        setArtworks(prevArtworks);
+        latestPayloadRef.current = { ...latestPayloadRef.current, artworks: prevArtworks };
+        try {
+          localStorage.setItem('fb_artworks', JSON.stringify(prevArtworks));
+        } catch {
+          // ignore storage quota errors
+        }
+        await deleteArtworkFromDB(art.id);
+        return {
+          ok: false,
+          error: isBrowserOnline()
+            ? 'Không thể lưu tranh lên Firebase Cloud Firestore, vui lòng kiểm tra lại.'
+            : 'Đang mất mạng — chưa thể gửi tranh lên Firebase Cloud Firestore.',
+        };
       }
-      if (isAdminLoggedIn) {
-        markItemPendingUpsert('artwork', art.id);
-        scheduleExpressSyncMirror(mirrorPayload);
-      } else {
-        void pushGuestEventToCloud({
-          type: 'artwork',
-          item: art as unknown as Record<string, unknown>,
-        });
+      return { ok: true };
+    }
+
+    if (isFirebaseConfigured && firebaseUser?.emailVerified) {
+      try {
+        await submitArtworkToFirestore(art);
+        if (isExpressApiAvailableRef.current !== false) {
+          void pushGuestEventToCloud({
+            type: 'artwork',
+            item: cacheArt as unknown as Record<string, unknown>,
+          });
+        }
+        return { ok: true };
+      } catch (err) {
+        setArtworks(prevArtworks);
+        latestPayloadRef.current = { ...latestPayloadRef.current, artworks: prevArtworks };
+        try {
+          localStorage.setItem('fb_artworks', JSON.stringify(prevArtworks));
+        } catch {
+          // ignore storage quota errors
+        }
+        await deleteArtworkFromDB(art.id);
+        const errMsg = formatFirestoreWriteErrorVi(err);
+        showSyncToast('error', errMsg, 4500);
+        return { ok: false, error: errMsg };
       }
     }
+
+    if (isAdminLoggedIn) {
+      markItemPendingUpsert('artwork', art.id);
+      scheduleExpressSyncMirror(mirrorPayload);
+    } else if (isExpressApiAvailableRef.current !== false) {
+      void pushGuestEventToCloud({
+        type: 'artwork',
+        item: art as unknown as Record<string, unknown>,
+      });
+    }
+    return { ok: true };
   };
 
   const handleApproveArtwork = async (id: string) => {
@@ -2535,22 +2802,48 @@ export default function App() {
     if (target) {
       await saveArtworkToDB(target);
       markItemPendingUpsert('artwork', id);
-      void runDirectFirestoreMutation(
-        async () => {
-          if (!firebaseUser) return;
-          await upsertArtworkInFirestore(target, firebaseUser);
+      void runDirectCloudMutation(
+        async (user) => {
+          await upsertArtworkInFirestore(target, user);
         },
         {
           mirrorPayload,
-          successMessage: 'Đã duyệt tranh lên Firebase',
+          successMessage: 'Đã duyệt tranh lên Firebase Cloud Firestore',
           onSuccess: () => clearItemPendingUpsert('artwork', id),
         }
       );
     }
   };
 
-  const handleDeleteArtwork = async (id: string) => {
-    const updated = latestPayloadRef.current.artworks.filter((a) => a.id !== id);
+  const handleDeleteArtwork = async (
+    id: string,
+    credentials?: { artistName?: string; passcode?: string }
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const prevArtworks = latestPayloadRef.current.artworks;
+    const targetArt = prevArtworks.find((a) => a.id === id);
+
+    if (!isAdminLoggedIn) {
+      const artistName = credentials?.artistName?.trim() || '';
+      const passcode = credentials?.passcode?.trim() || '';
+      if (!artistName || !passcode) {
+        return { ok: false, error: 'Vui lòng nhập đầy đủ Tên Họa Nô và mã PIN xóa tranh.' };
+      }
+      if (!targetArt || !canDeleteArtwork(targetArt, artistName, passcode, false)) {
+        return {
+          ok: false,
+          error: 'Tên Họa Nô hoặc mã PIN xóa tranh chưa đúng (hoặc tranh chỉ có thể xóa bởi Admin).',
+        };
+      }
+      if (isFirebaseConfigured && firebaseUser?.emailVerified) {
+        try {
+          await deleteArtworkFromFirestore(id);
+        } catch {
+          // If not Firebase owner, local deletion proceeds only if locally authored
+        }
+      }
+    }
+
+    const updated = prevArtworks.filter((a) => a.id !== id);
     const mirrorPayload = { ...latestPayloadRef.current, artworks: updated };
     setArtworks(updated);
     latestPayloadRef.current = mirrorPayload;
@@ -2560,19 +2853,36 @@ export default function App() {
       console.warn('Storage quota for artworks', e);
     }
     await deleteArtworkFromDB(id);
+
     if (isAdminLoggedIn) {
       markItemPendingDelete('artwork', id);
-      void runDirectFirestoreMutation(
+      const synced = await runDirectCloudMutation(
         async () => {
           await deleteArtworkFromFirestore(id);
         },
         {
           mirrorPayload,
-          successMessage: 'Đã xóa tranh trên Firebase',
+          successMessage: 'Đã xóa tranh trên Firebase Cloud Firestore',
           onSuccess: () => clearItemPendingDelete('artwork', id),
         }
       );
+      if (!synced && isFirebaseConfigured && isFirebaseAdmin && isBrowserOnline()) {
+        clearItemPendingDelete('artwork', id);
+        setArtworks(prevArtworks);
+        latestPayloadRef.current = { ...latestPayloadRef.current, artworks: prevArtworks };
+        try {
+          localStorage.setItem('fb_artworks', JSON.stringify(prevArtworks));
+        } catch {
+          // ignore storage quota errors
+        }
+        const restoreArt = prevArtworks.find((a) => a.id === id);
+        if (restoreArt) await saveArtworkToDB(restoreArt);
+        return { ok: false, error: 'Không thể xóa tranh trên Firebase Cloud Firestore.' };
+      }
+      return { ok: true };
     }
+
+    return { ok: true };
   };
 
   // Enter aquarium from cover screen
@@ -2635,14 +2945,13 @@ export default function App() {
     setWebMusic(nextMusic);
     latestPayloadRef.current = mirrorPayload;
     markPlaylistDirty(true);
-    void runDirectFirestoreMutation(
-      async () => {
-        if (!firebaseUser) return;
-        await savePlaylistInFirestore(nextMusic, firebaseUser);
+    void runDirectCloudMutation(
+      async (user) => {
+        await savePlaylistInFirestore(nextMusic, user);
       },
       {
         mirrorPayload,
-        successMessage: 'Đã thêm nhạc lên Firebase',
+        successMessage: 'Đã thêm nhạc lên Firebase Cloud Firestore',
         onSuccess: () => markPlaylistDirty(false),
       }
     );
@@ -2674,14 +2983,13 @@ export default function App() {
       setCurrentSongIndex(Math.min(currentSongIndex, updated.length - 1));
     }
     markPlaylistDirty(true);
-    void runDirectFirestoreMutation(
-      async () => {
-        if (!firebaseUser) return;
-        await savePlaylistInFirestore(updated, firebaseUser);
+    void runDirectCloudMutation(
+      async (user) => {
+        await savePlaylistInFirestore(updated, user);
       },
       {
         mirrorPayload,
-        successMessage: 'Đã cập nhật danh sách nhạc lên Firebase',
+        successMessage: 'Đã cập nhật danh sách nhạc lên Firebase Cloud Firestore',
         onSuccess: () => markPlaylistDirty(false),
       }
     );
@@ -2698,14 +3006,13 @@ export default function App() {
     setCurrentTime(0);
     latestPayloadRef.current = mirrorPayload;
     markPlaylistDirty(true);
-    void runDirectFirestoreMutation(
-      async () => {
-        if (!firebaseUser) return;
-        await savePlaylistInFirestore(defaults, firebaseUser);
+    void runDirectCloudMutation(
+      async (user) => {
+        await savePlaylistInFirestore(defaults, user);
       },
       {
         mirrorPayload,
-        successMessage: 'Đã khôi phục playlist mặc định lên Firebase',
+        successMessage: 'Đã khôi phục playlist mặc định lên Firebase Cloud Firestore',
         onSuccess: () => markPlaylistDirty(false),
       }
     );
@@ -2716,14 +3023,13 @@ export default function App() {
     setDefaultTags(newTags);
     latestPayloadRef.current = mirrorPayload;
     markConfigKeysDirty(['defaultTags']);
-    void runDirectFirestoreMutation(
-      async () => {
-        if (!firebaseUser) return;
-        await saveAquariumConfigInFirestore({ defaultTags: newTags }, firebaseUser, mirrorPayload);
+    void runDirectCloudMutation(
+      async (user) => {
+        await saveAquariumConfigInFirestore({ defaultTags: newTags }, user, mirrorPayload);
       },
       {
         mirrorPayload,
-        successMessage: 'Đã cập nhật Tags lên Firebase',
+        successMessage: 'Đã cập nhật Tags lên Firebase Cloud Firestore',
         onSuccess: () => clearConfigKeysDirty(['defaultTags']),
       }
     );
@@ -2740,14 +3046,13 @@ export default function App() {
     setRoleplayScenarios(next);
     latestPayloadRef.current = mirrorPayload;
     markItemPendingUpsert('scenario', newScenario.id);
-    void runDirectFirestoreMutation(
-      async () => {
-        if (!firebaseUser) return;
-        await upsertScenarioInFirestore(newScenario, firebaseUser);
+    void runDirectCloudMutation(
+      async (user) => {
+        await upsertScenarioInFirestore(newScenario, user);
       },
       {
         mirrorPayload,
-        successMessage: 'Đã lưu kịch bản Roleplay lên Firebase',
+        successMessage: 'Đã lưu kịch bản Roleplay lên Firebase Cloud Firestore',
         onSuccess: () => clearItemPendingUpsert('scenario', newScenario.id),
       }
     );
@@ -2759,13 +3064,13 @@ export default function App() {
     setRoleplayScenarios(next);
     latestPayloadRef.current = mirrorPayload;
     markItemPendingDelete('scenario', id);
-    void runDirectFirestoreMutation(
+    void runDirectCloudMutation(
       async () => {
         await deleteScenarioFromFirestore(id);
       },
       {
         mirrorPayload,
-        successMessage: 'Đã xóa kịch bản Roleplay trên Firebase',
+        successMessage: 'Đã xóa kịch bản Roleplay trên Firebase Cloud Firestore',
         onSuccess: () => clearItemPendingDelete('scenario', id),
       }
     );
@@ -2783,14 +3088,13 @@ export default function App() {
     setCharacterNotes(next);
     latestPayloadRef.current = mirrorPayload;
     markItemPendingUpsert('note', newNote.id);
-    void runDirectFirestoreMutation(
-      async () => {
-        if (!firebaseUser) return;
-        await upsertCharacterNoteInFirestore(newNote, firebaseUser);
+    void runDirectCloudMutation(
+      async (user) => {
+        await upsertCharacterNoteInFirestore(newNote, user);
       },
       {
         mirrorPayload,
-        successMessage: 'Đã lưu ghi chú nhân vật lên Firebase',
+        successMessage: 'Đã lưu ghi chú nhân vật lên Firebase Cloud Firestore',
         onSuccess: () => clearItemPendingUpsert('note', newNote.id),
       }
     );
@@ -2814,14 +3118,13 @@ export default function App() {
     if (updatedNote) {
       const noteToSave = updatedNote;
       markItemPendingUpsert('note', id);
-      void runDirectFirestoreMutation(
-        async () => {
-          if (!firebaseUser) return;
-          await upsertCharacterNoteInFirestore(noteToSave, firebaseUser);
+      void runDirectCloudMutation(
+        async (user) => {
+          await upsertCharacterNoteInFirestore(noteToSave, user);
         },
         {
           mirrorPayload,
-          successMessage: 'Đã cập nhật ghi chú nhân vật lên Firebase',
+          successMessage: 'Đã cập nhật ghi chú nhân vật lên Firebase Cloud Firestore',
           onSuccess: () => clearItemPendingUpsert('note', id),
         }
       );
@@ -2834,13 +3137,13 @@ export default function App() {
     setCharacterNotes(next);
     latestPayloadRef.current = mirrorPayload;
     markItemPendingDelete('note', id);
-    void runDirectFirestoreMutation(
+    void runDirectCloudMutation(
       async () => {
         await deleteCharacterNoteFromFirestore(id);
       },
       {
         mirrorPayload,
-        successMessage: 'Đã xóa ghi chú nhân vật trên Firebase',
+        successMessage: 'Đã xóa ghi chú nhân vật trên Firebase Cloud Firestore',
         onSuccess: () => clearItemPendingDelete('note', id),
       }
     );
@@ -2859,14 +3162,13 @@ export default function App() {
     setPartners(next);
     latestPayloadRef.current = mirrorPayload;
     markConfigKeysDirty(['partners']);
-    void runDirectFirestoreMutation(
-      async () => {
-        if (!firebaseUser) return;
-        await saveAquariumConfigInFirestore({ partners: next }, firebaseUser, mirrorPayload);
+    void runDirectCloudMutation(
+      async (user) => {
+        await saveAquariumConfigInFirestore({ partners: next }, user, mirrorPayload);
       },
       {
         mirrorPayload,
-        successMessage: 'Đã lưu thông tin Partner lên Firebase',
+        successMessage: 'Đã lưu thông tin Partner lên Firebase Cloud Firestore',
         onSuccess: () => clearConfigKeysDirty(['partners']),
       }
     );
@@ -2877,14 +3179,13 @@ export default function App() {
     setConnectLinks(links);
     latestPayloadRef.current = mirrorPayload;
     markConfigKeysDirty(['connectLinks']);
-    void runDirectFirestoreMutation(
-      async () => {
-        if (!firebaseUser) return;
-        await saveAquariumConfigInFirestore({ connectLinks: links }, firebaseUser, mirrorPayload);
+    void runDirectCloudMutation(
+      async (user) => {
+        await saveAquariumConfigInFirestore({ connectLinks: links }, user, mirrorPayload);
       },
       {
         mirrorPayload,
-        successMessage: 'Đã lưu Connect links lên Firebase',
+        successMessage: 'Đã lưu Connect links lên Firebase Cloud Firestore',
         onSuccess: () => clearConfigKeysDirty(['connectLinks']),
       }
     );
@@ -2895,7 +3196,9 @@ export default function App() {
     setIsAdminModalOpen(true);
   };
 
-  const handleSubmitIdea = async (ideaData: Omit<IdeaSubmission, 'id' | 'createdAt'>) => {
+  const handleSubmitIdea = async (
+    ideaData: Omit<IdeaSubmission, 'id' | 'createdAt'>
+  ): Promise<{ ok: boolean; error?: string }> => {
     const newIdea: IdeaSubmission = {
       ...ideaData,
       id: `idea_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
@@ -2903,17 +3206,37 @@ export default function App() {
       likes: 0,
       adminComments: [],
     };
+
+    if (isFirebaseConfigured && firebaseUser?.emailVerified) {
+      try {
+        await submitIdeaToFirestore(newIdea);
+        const next = mergeIdeasLists([newIdea], latestPayloadRef.current.submittedIdeas);
+        setSubmittedIdeas(next);
+        latestPayloadRef.current = { ...latestPayloadRef.current, submittedIdeas: next };
+        if (isExpressApiAvailableRef.current !== false) {
+          void postIdeaToCloud(newIdea);
+        }
+        return { ok: true };
+      } catch (err) {
+        const errMsg = formatFirestoreWriteErrorVi(err);
+        showSyncToast('error', errMsg, 4500);
+        return { ok: false, error: errMsg };
+      }
+    }
+
     const next = mergeIdeasLists([newIdea], latestPayloadRef.current.submittedIdeas);
     setSubmittedIdeas(next);
     latestPayloadRef.current = { ...latestPayloadRef.current, submittedIdeas: next };
-    await postIdeaToCloud(newIdea);
-    if (firebaseUser && firebaseUser.emailVerified) {
-      void submitIdeaToFirestore(newIdea);
+    if (isExpressApiAvailableRef.current !== false) {
+      await postIdeaToCloud(newIdea);
     }
+    return { ok: true };
   };
 
   const handleLikeIdea = async (ideaId: string) => {
-    const targetIdea = submittedIdeas.find((item) => item.id === ideaId);
+    const targetIdea = latestPayloadRef.current.submittedIdeas.find((item) => item.id === ideaId);
+    const prevLikedIds = likedIdeaIds;
+    const prevLikes = targetIdea ? Math.max(0, Math.floor(Number(targetIdea.likes) || 0)) : 0;
     const { nextLikedIds, nextLiked, delta } = toggleSingleLikeId(likedIdeaIds, ideaId);
 
     setLikedIdeaIds(nextLikedIds);
@@ -2924,16 +3247,49 @@ export default function App() {
       latestPayloadRef.current = { ...latestPayloadRef.current, submittedIdeas: next };
       return next;
     });
-    const updatedFromCloud = await likeIdeaInCloud(ideaId, targetIdea, nextLiked);
-    if (updatedFromCloud) {
-      setSubmittedIdeas((prev) => {
-        const next = mergeIdeasLists([updatedFromCloud], prev);
-        latestPayloadRef.current = { ...latestPayloadRef.current, submittedIdeas: next };
-        return next;
-      });
+
+    if (isFirebaseConfigured && firebaseUser?.emailVerified && targetIdea) {
+      try {
+        const fbRes = await likeIdeaInFirestore(targetIdea, nextLiked);
+        if (fbRes.ok && typeof fbRes.likes === 'number') {
+          const canonicalLikes = fbRes.likes;
+          setLikedIdeaIds((prev) =>
+            fbRes.liked
+              ? Array.from(new Set([...prev, ideaId]))
+              : prev.filter((id) => id !== ideaId)
+          );
+          setSubmittedIdeas((prev) => {
+            const next = prev.map((item) =>
+              item.id === ideaId ? { ...item, likes: canonicalLikes } : item
+            );
+            latestPayloadRef.current = { ...latestPayloadRef.current, submittedIdeas: next };
+            return next;
+          });
+          return;
+        }
+      } catch (err) {
+        setLikedIdeaIds(prevLikedIds);
+        setSubmittedIdeas((prev) => {
+          const next = prev.map((item) =>
+            item.id === ideaId ? { ...item, likes: prevLikes } : item
+          );
+          latestPayloadRef.current = { ...latestPayloadRef.current, submittedIdeas: next };
+          return next;
+        });
+        showSyncToast('error', formatFirestoreWriteErrorVi(err), 4500);
+        return;
+      }
     }
-    if (firebaseUser && firebaseUser.emailVerified && targetIdea) {
-      void likeIdeaInFirestore(targetIdea, nextLiked);
+
+    if (isExpressApiAvailableRef.current !== false) {
+      const updatedFromCloud = await likeIdeaInCloud(ideaId, targetIdea, nextLiked);
+      if (updatedFromCloud) {
+        setSubmittedIdeas((prev) => {
+          const next = mergeIdeasLists([updatedFromCloud], prev);
+          latestPayloadRef.current = { ...latestPayloadRef.current, submittedIdeas: next };
+          return next;
+        });
+      }
     }
   };
 
@@ -2950,7 +3306,8 @@ export default function App() {
       return { ok: false, error: validation.error || 'Bình luận chưa hợp lệ.' };
     }
 
-    const targetIdea = submittedIdeas.find((item) => item.id === ideaId);
+    const targetIdea = latestPayloadRef.current.submittedIdeas.find((item) => item.id === ideaId);
+    const prevIdeas = latestPayloadRef.current.submittedIdeas;
     const trimmedAuthor = author.trim() || 'Chủ Web';
     const trimmedContent = content.trim();
     const commentCreatedAt = Date.now();
@@ -2961,13 +3318,69 @@ export default function App() {
       createdAt: commentCreatedAt,
     };
 
-    const nextIdeas = latestPayloadRef.current.submittedIdeas.map((item) =>
+    const nextIdeas = prevIdeas.map((item) =>
       item.id === ideaId
-        ? appendAdminCommentToIdea(item, trimmedAuthor, trimmedContent, commentCreatedAt)
+        ? {
+            ...item,
+            adminComments: mergeCommentsById(item.adminComments || [], [newComment]),
+          }
         : item
     );
     setSubmittedIdeas(nextIdeas);
     latestPayloadRef.current = { ...latestPayloadRef.current, submittedIdeas: nextIdeas };
+
+    if (isFirebaseConfigured) {
+      if (!firebaseUser || !isFirebaseAdmin || !targetIdea) {
+        markItemPendingUpsert('idea', ideaId);
+        if (isExpressApiAvailableRef.current !== false) {
+          void commentIdeaInCloud(
+            ideaId,
+            trimmedAuthor,
+            trimmedContent,
+            ADMIN_DEFAULT_PASSWORD,
+            targetIdea
+          );
+        }
+        const msg =
+          'Đã lưu bình luận tạm trên máy (chế độ 527) — hãy Đăng nhập Admin Firebase (Email + Mật khẩu) để đồng bộ lên Cloud!';
+        showSyncToast('error', msg, 5500);
+        return { ok: false, error: msg };
+      }
+
+      if (!isBrowserOnline()) {
+        markItemPendingUpsert('idea', ideaId);
+        const msg = 'Đang mất mạng — bình luận đã giữ tạm trên máy và sẽ đồng bộ lại sau.';
+        showSyncToast('error', msg, 4500);
+        return { ok: false, error: msg };
+      }
+
+      try {
+        const canonicalComments = await runSerializedSync(async () => {
+          const res = await commentIdeaInFirestore(targetIdea, newComment, isFirebaseAdmin);
+          lastDirectMutationFinishedAtRef.current = Date.now();
+          return res;
+        });
+        if (Array.isArray(canonicalComments)) {
+          setSubmittedIdeas((prev) => {
+            const synced = prev.map((item) =>
+              item.id === ideaId ? { ...item, adminComments: canonicalComments } : item
+            );
+            latestPayloadRef.current = { ...latestPayloadRef.current, submittedIdeas: synced };
+            return synced;
+          });
+        }
+        clearItemPendingUpsert('idea', ideaId);
+        scheduleExpressSyncMirror();
+        showSyncToast('synced', 'Đã lưu phản hồi lên Firebase Cloud Firestore', 2800);
+        return { ok: true };
+      } catch (err) {
+        setSubmittedIdeas(prevIdeas);
+        latestPayloadRef.current = { ...latestPayloadRef.current, submittedIdeas: prevIdeas };
+        const errMsg = formatFirestoreWriteErrorVi(err);
+        showSyncToast('error', errMsg, 5000);
+        return { ok: false, error: errMsg };
+      }
+    }
 
     const cloudRes = await commentIdeaInCloud(
       ideaId,
@@ -2983,11 +3396,7 @@ export default function App() {
         return next;
       });
     }
-    if (firebaseUser && firebaseUser.emailVerified && isFirebaseAdmin && targetIdea) {
-      void commentIdeaInFirestore(targetIdea, newComment, isFirebaseAdmin);
-    }
     scheduleExpressSyncMirror();
-
     return { ok: true };
   };
 
@@ -2997,14 +3406,16 @@ export default function App() {
     setSubmittedIdeas(next);
     latestPayloadRef.current = mirrorPayload;
     markItemPendingDelete('idea', id);
-    await deleteIdeaFromCloud(id, ADMIN_DEFAULT_PASSWORD);
-    await runDirectFirestoreMutation(
+    if (isExpressApiAvailableRef.current !== false) {
+      await deleteIdeaFromCloud(id, ADMIN_DEFAULT_PASSWORD);
+    }
+    await runDirectCloudMutation(
       async () => {
         await deleteIdeaFromFirestore(id, isFirebaseAdmin);
       },
       {
         mirrorPayload,
-        successMessage: 'Đã xóa idea trên Firebase',
+        successMessage: 'Đã xóa idea trên Firebase Cloud Firestore',
         onSuccess: () => clearItemPendingDelete('idea', id),
       }
     );
@@ -3017,23 +3428,18 @@ export default function App() {
       setAnnouncementHistory(next);
       latestPayloadRef.current = mirrorPayload;
       markConfigKeysDirty(['announcementHistory']);
-      void runDirectFirestoreMutation(
-        async () => {
-          if (!firebaseUser) return;
-          await saveAquariumConfigInFirestore(
-            { announcementHistory: next },
-            firebaseUser,
-            mirrorPayload
-          );
+      void runDirectCloudMutation(
+        async (user) => {
+          await saveAquariumConfigInFirestore({ announcementHistory: next }, user, mirrorPayload);
         },
         {
           mirrorPayload,
-          successMessage: 'Đã lưu lịch sử thông báo lên Firebase',
+          successMessage: 'Đã lưu lịch sử thông báo lên Firebase Cloud Firestore',
           onSuccess: () => clearConfigKeysDirty(['announcementHistory']),
         }
       );
     },
-    [clearConfigKeysDirty, firebaseUser, markConfigKeysDirty, runDirectFirestoreMutation]
+    [clearConfigKeysDirty, markConfigKeysDirty, runDirectCloudMutation]
   );
 
   const handleDeleteSavedAnnouncement = useCallback(
@@ -3043,23 +3449,18 @@ export default function App() {
       setAnnouncementHistory(next);
       latestPayloadRef.current = mirrorPayload;
       markConfigKeysDirty(['announcementHistory']);
-      void runDirectFirestoreMutation(
-        async () => {
-          if (!firebaseUser) return;
-          await saveAquariumConfigInFirestore(
-            { announcementHistory: next },
-            firebaseUser,
-            mirrorPayload
-          );
+      void runDirectCloudMutation(
+        async (user) => {
+          await saveAquariumConfigInFirestore({ announcementHistory: next }, user, mirrorPayload);
         },
         {
           mirrorPayload,
-          successMessage: 'Đã xóa thông báo cũ trên Firebase',
+          successMessage: 'Đã xóa thông báo cũ trên Firebase Cloud Firestore',
           onSuccess: () => clearConfigKeysDirty(['announcementHistory']),
         }
       );
     },
-    [clearConfigKeysDirty, firebaseUser, markConfigKeysDirty, runDirectFirestoreMutation]
+    [clearConfigKeysDirty, markConfigKeysDirty, runDirectCloudMutation]
   );
 
   const handleSaveNotice = (e: React.FormEvent) => {
@@ -3093,18 +3494,17 @@ export default function App() {
     setIsEditingNotice(false);
 
     markConfigKeysDirty(['announcement', 'announcementHistory']);
-    void runDirectFirestoreMutation(
-      async () => {
-        if (!firebaseUser) return;
+    void runDirectCloudMutation(
+      async (user) => {
         await saveAquariumConfigInFirestore(
           { announcement: trimmed, announcementHistory: nextHistory },
-          firebaseUser,
+          user,
           mirrorPayload
         );
       },
       {
         mirrorPayload,
-        successMessage: 'Đã cập nhật thông báo lên Firebase',
+        successMessage: 'Đã cập nhật thông báo lên Firebase Cloud Firestore',
         onSuccess: () => clearConfigKeysDirty(['announcement', 'announcementHistory']),
       }
     );
@@ -3538,18 +3938,18 @@ export default function App() {
 
               {isAdminLoggedIn && !isFirebaseAdmin && hasAnyPendingSync(pendingSync) && (
                 <div
-                  data-testid="firebase-link-reminder"
+                  data-testid="cloud-link-reminder"
                   className="px-4 py-2 bg-[#FFF2D6] text-[#5C3A2E] text-xs font-body flex flex-wrap items-center justify-between gap-2"
                 >
                   <span className="font-semibold">
-                    Đang có <strong>{countPendingSyncItems(pendingSync)}</strong> thay đổi chỉ mới lưu trên máy này — hãy liên kết Google Admin để đồng bộ lên Cloud cho các thiết bị khác.
+                    Đang có <strong>{countPendingSyncItems(pendingSync)}</strong> thay đổi chỉ mới lưu trên máy này — hãy đăng nhập Admin Firebase (Email + Mật khẩu) để đồng bộ lên Cloud cho các thiết bị khác.
                   </span>
                   <button
                     type="button"
-                    onClick={() => void handleFirebaseSignIn()}
+                    onClick={() => openAdminAtTab('sync')}
                     className="px-3 py-1 rounded-xl bg-[#9EC5FE] hover:bg-[#7FB3FE] text-[#5C3A2E] text-[11px] font-display font-bold cursor-pointer lineless-btn shrink-0"
                   >
-                    Đăng nhập Google (Firebase)
+                    Đăng nhập Firebase Cloud
                   </button>
                 </div>
               )}
@@ -4286,6 +4686,7 @@ export default function App() {
                           characters={characters}
                           notes={characterNotes}
                           isAdminLoggedIn={isAdminLoggedIn}
+                          isCloudAdmin={isFirebaseAdmin}
                           onAddNote={handleAddNote}
                           onUpdateNote={handleUpdateNote}
                           onDeleteNote={handleDeleteNote}
@@ -4299,6 +4700,7 @@ export default function App() {
                         <PartnersPanel
                           partners={partners}
                           isAdminLoggedIn={isAdminLoggedIn}
+                          isCloudAdmin={isFirebaseAdmin}
                           onUpdatePartner={handleUpdatePartner}
                           titles={siteTitles}
                           isEditMode={isEditMode}
@@ -4519,11 +4921,13 @@ export default function App() {
             onExportBackup={handleExportBackup}
             onImportBackup={handleImportBackup}
             onRestoreDefaultPlaylist={handleRestoreDefaultPlaylist}
-            firebaseUserEmail={firebaseUser?.email ?? null}
-            isFirebaseAdmin={isFirebaseAdmin}
-            onFirebaseSignIn={handleFirebaseSignIn}
-            onFirebaseSignOut={handleFirebaseSignOut}
-            firebaseAuthError={firebaseAuthError}
+            cloudUserEmail={firebaseUser?.email ?? null}
+            isCloudAdmin={isFirebaseAdmin}
+            isCloudConfigured={isFirebaseConfigured}
+            defaultAdminEmail={FIREBASE_ADMIN_EMAIL}
+            onCloudSignIn={handleFirebaseSignIn}
+            onCloudSignOut={handleFirebaseSignOut}
+            cloudAuthError={firebaseAuthError}
           />
         </div>
       )}

@@ -1,6 +1,5 @@
 import React, { Component, ErrorInfo, ReactNode } from 'react';
 import { AlertCircle, RefreshCw } from 'lucide-react';
-import { FIREBASE_DATABASE_ID, FIREBASE_PROJECT_ID } from '../firebase';
 
 interface Props {
   children: ReactNode;
@@ -9,28 +8,27 @@ interface Props {
 interface State {
   hasError: boolean;
   errorMessage: string;
-  isQuotaExceeded: boolean;
-  isFreeReadQuota: boolean;
+  isRateLimited: boolean;
 }
 
 export class ErrorBoundary extends Component<Props, State> {
   public state: State = {
     hasError: false,
     errorMessage: '',
-    isQuotaExceeded: false,
-    isFreeReadQuota: false,
+    isRateLimited: false,
   };
 
   public static getDerivedStateFromError(error: Error): State {
     const raw = error?.message || 'Đã xảy ra lỗi không mong muốn.';
     const lower = raw.toLowerCase();
-    const isQuotaExceeded = lower.includes('quota exceeded');
-    const isFreeReadQuota = lower.includes('free daily read units per project');
+    const isRateLimited =
+      lower.includes('rate limit') ||
+      lower.includes('quota exceeded') ||
+      lower.includes('too many requests');
     return {
       hasError: true,
       errorMessage: raw,
-      isQuotaExceeded,
-      isFreeReadQuota,
+      isRateLimited,
     };
   }
 
@@ -42,8 +40,7 @@ export class ErrorBoundary extends Component<Props, State> {
     this.setState({
       hasError: false,
       errorMessage: '',
-      isQuotaExceeded: false,
-      isFreeReadQuota: false,
+      isRateLimited: false,
     });
     window.location.reload();
   };
@@ -57,25 +54,15 @@ export class ErrorBoundary extends Component<Props, State> {
               <AlertCircle className="w-6 h-6" />
             </div>
             <h1 className="font-display font-extrabold text-lg">
-              {this.state.isQuotaExceeded
-                ? 'Hết hạn mức Firestore miễn phí hôm nay'
+              {this.state.isRateLimited
+                ? 'Máy chủ Cloud đang tạm giới hạn lượt truy cập'
                 : 'Ôi, tiệm cá gặp trục trặc nhỏ!'}
             </h1>
             <p className="text-xs font-body text-[#7A4B3A] leading-relaxed break-words">
-              {this.state.isQuotaExceeded
-                ? 'Hạn mức đọc/ghi miễn phí của Firestore sẽ tự động đặt lại vào ngày hôm sau (theo gói Spark Enterprise).'
+              {this.state.isRateLimited
+                ? 'Yêu cầu tới máy chủ lưu trữ đang tạm quá tải. Dữ liệu cục bộ trên máy vẫn an toàn, bạn hãy tải lại trang sau giây lát nhé.'
                 : this.state.errorMessage}
             </p>
-            {this.state.isFreeReadQuota && (
-              <a
-                href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/firestore/databases/${FIREBASE_DATABASE_ID}/data?openUpgradeDialog=true`}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-block text-xs font-display font-bold text-[#367ADF] underline"
-              >
-                Mở bảng nâng cấp Firestore Console
-              </a>
-            )}
             <div>
               <button
                 type="button"

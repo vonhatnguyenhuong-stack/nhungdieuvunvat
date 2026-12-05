@@ -196,6 +196,10 @@
           "type": "array",
           "description": "Up to 100 public comments on the character card."
         },
+        "playlist": {
+          "type": "array",
+          "description": "Optional up to 100 songs attached to the character."
+        },
         "isPublic": {
           "type": "boolean"
         },

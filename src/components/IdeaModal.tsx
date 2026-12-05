@@ -19,7 +19,9 @@ import { EditableTitle } from './EditableTitle';
 interface IdeaModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSubmitIdea: (idea: Omit<IdeaSubmission, 'id' | 'createdAt'>) => Promise<void> | void;
+  onSubmitIdea: (
+    idea: Omit<IdeaSubmission, 'id' | 'createdAt'>
+  ) => Promise<{ ok: boolean; error?: string } | void> | { ok: boolean; error?: string } | void;
   ideas?: IdeaSubmission[];
   likedIdeaIds?: string[];
   onLikeIdea?: (ideaId: string) => Promise<void> | void;
@@ -89,13 +91,21 @@ export const IdeaModal: React.FC<IdeaModalProps> = ({
     setIsSubmitting(true);
     try {
       const trimmedContent = content.trim();
-      await onSubmitIdea({
+      const res = await onSubmitIdea({
         title: deriveIdeaTitle(trimmedContent),
         content: trimmedContent,
         author: author.trim() || 'Ẩn danh',
         likes: 0,
         adminComments: [],
       });
+
+      if (res && res.ok === false) {
+        setStatusMessage({
+          type: 'error',
+          text: res.error || 'Không thể gửi idea lên máy chủ, vui lòng thử lại.',
+        });
+        return;
+      }
 
       setStatusMessage({
         type: 'success',

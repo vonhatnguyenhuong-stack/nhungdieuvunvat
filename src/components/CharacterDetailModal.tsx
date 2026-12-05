@@ -13,7 +13,11 @@ interface CharacterDetailModalProps {
   isLiked?: boolean;
   isFavorite: boolean;
   onToggleFavorite: (charId: string) => void;
-  onAddComment: (charId: string, author: string, content: string) => void;
+  onAddComment: (
+    charId: string,
+    author: string,
+    content: string
+  ) => Promise<{ ok: boolean; error?: string } | void> | { ok: boolean; error?: string } | void;
   onPlaySong?: (title: string, url: string) => void;
   theme?: ThemeMode;
   titles?: SiteTitles;
@@ -40,6 +44,8 @@ export const CharacterDetailModal: React.FC<CharacterDetailModalProps> = ({
   const [commentAuthor, setCommentAuthor] = useState('');
   const [commentContent, setCommentContent] = useState('');
   const [isLikedRecently, setIsLikedRecently] = useState(false);
+  const [commentError, setCommentError] = useState<string | null>(null);
+  const [isSubmittingComment, setIsSubmittingComment] = useState(false);
 
   if (!isOpen) return null;
 
@@ -49,15 +55,25 @@ export const CharacterDetailModal: React.FC<CharacterDetailModalProps> = ({
     setTimeout(() => setIsLikedRecently(false), 800);
   };
 
-  const handleCommentSubmit = (e: React.FormEvent) => {
+  const handleCommentSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!commentContent.trim()) return;
-    onAddComment(
-      character.id,
-      commentAuthor.trim() || 'Khách ghé tiệm',
-      commentContent.trim()
-    );
-    setCommentContent('');
+    if (!commentContent.trim() || isSubmittingComment) return;
+    setIsSubmittingComment(true);
+    setCommentError(null);
+    try {
+      const res = await onAddComment(
+        character.id,
+        commentAuthor.trim() || 'Khách ghé tiệm',
+        commentContent.trim()
+      );
+      if (res && res.ok === false) {
+        setCommentError(res.error || 'Không thể gửi bình luận lúc này, vui lòng thử lại.');
+        return;
+      }
+      setCommentContent('');
+    } finally {
+      setIsSubmittingComment(false);
+    }
   };
 
   return (
@@ -363,6 +379,11 @@ export const CharacterDetailModal: React.FC<CharacterDetailModalProps> = ({
                   editLabel="placeholder tên người bình luận"
                 />
               </div>
+              {commentError && (
+                <p className="text-xs font-body font-bold text-[#C93638] px-1">
+                  {commentError}
+                </p>
+              )}
               <div className="flex gap-2 items-center">
                 <input
                   type="text"
@@ -380,7 +401,7 @@ export const CharacterDetailModal: React.FC<CharacterDetailModalProps> = ({
                 />
                 <button
                   type="submit"
-                  disabled={!commentContent.trim()}
+                  disabled={!commentContent.trim() || isSubmittingComment}
                   className="px-4 py-2 rounded-2xl bg-[#9EC5FE] hover:bg-[#7FB3FE] disabled:opacity-50 text-[#5C3A2E] lineless-btn cursor-pointer flex items-center justify-center"
                 >
                   <Send className="w-3.5 h-3.5" />

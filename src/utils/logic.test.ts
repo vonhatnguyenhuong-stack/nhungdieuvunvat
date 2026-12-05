@@ -939,3 +939,90 @@ test('subtractPendingSyncState removes only flushed items and preserves concurre
   assert.deepEqual(skipped.characterIds, []);
 });
 
+test('raster image validators reject SVG and cross-device artwork delete gating behaves safely', async () => {
+  const {
+    isAllowedRasterImageFile,
+    isValidImageSource,
+    validateArtworkInput,
+    canDeleteArtwork,
+  } = await import('./logic');
+
+  assert.equal(isAllowedRasterImageFile({ type: 'image/png', name: 'art.png' }), true);
+  assert.equal(isAllowedRasterImageFile({ type: 'image/gif', name: 'anim.gif' }), true);
+  assert.equal(isAllowedRasterImageFile({ type: 'image/svg+xml', name: 'evil.svg' }), false);
+  assert.equal(isAllowedRasterImageFile({ type: '', name: 'photo.webp' }), true);
+  assert.equal(isAllowedRasterImageFile({ type: '', name: 'vector.svg' }), false);
+
+  assert.equal(isValidImageSource('data:image/png;base64,AAA'), true);
+  assert.equal(isValidImageSource('data:image/svg+xml;base64,AAA'), false);
+  assert.equal(validateArtworkInput('Seally', 'Mochi', 'data:image/svg+xml;base64,AAA', '1234').valid, false);
+  assert.equal(validateArtworkInput('Seally', 'Mochi', 'data:image/png;base64,AAA', '1234').valid, true);
+
+  // Artwork synced from another device has deletePasscode === undefined (hash lives on server)
+  const remoteArt = {
+    id: 'art_remote',
+    characterName: 'Seally',
+    artistName: 'Mochi',
+    imageDataUrl: 'data:image/png;base64,AAA',
+    status: 'approved' as const,
+    createdAt: 1000,
+  };
+  // Blank PIN must always fail client pre-check
+  assert.equal(canDeleteArtwork(remoteArt, 'Mochi', '   ', false), false);
+  // Non-matching artist still fails pre-check
+  assert.equal(canDeleteArtwork(remoteArt, 'OtherArtist', '1234', false), false);
+  // Matching artist + non-empty PIN passes pre-check so server RPC can verify SHA-256 hash
+  assert.equal(canDeleteArtwork(remoteArt, 'mochi', '1234', false), true);
+  // Admin bypasses PIN
+  assert.equal(canDeleteArtwork(remoteArt, '', '', true), true);
+});
+
+test('preserveResolvedSongPreviews keeps resolved audio previews without resurrecting deleted tracks and respects dirty empty playlists', async () => {
+  const {
+    preserveResolvedSongPreviews,
+    mergeAquariumPayloadWithRemote,
+    createEmptyPendingSyncState,
+    DEFAULT_PARTNERS,
+  } = await import('./logic');
+  const { DEFAULT_SITE_TITLES } = await import('./titles');
+
+  const preserved = preserveResolvedSongPreviews(
+    [
+      { id: 'song_1', title: 'S1', url: 'https://open.spotify.com/track/1', previewUrl: null },
+      { id: 'song_2', title: 'S2', url: 'https://open.spotify.com/track/2', previewUrl: null },
+    ],
+    [
+      { id: 'song_1', title: 'S1', url: 'https://open.spotify.com/track/1', previewUrl: 'https://audio.example/1.m4a' },
+      { id: 'song_deleted', title: 'Deleted', url: 'https://open.spotify.com/track/del', previewUrl: 'https://audio.example/del.m4a' },
+    ]
+  );
+
+  assert.equal(preserved.length, 2);
+  assert.equal(preserved[0].previewUrl, 'https://audio.example/1.m4a');
+  assert.equal(preserved[1].previewUrl, null);
+  assert.equal(preserved.some((s) => s.id === 'song_deleted'), false);
+
+  // Dirty empty local playlist is preserved over remote songs until flushed
+  const basePayload = {
+    characters: [],
+    defaultTags: [],
+    roleplayScenarios: [],
+    characterNotes: [],
+    partners: DEFAULT_PARTNERS,
+    connectLinks: { facebook: '', discord: '', forms: '', ngl: '' },
+    webMusic: [{ id: 'remote_1', title: 'Remote', url: '' }],
+    artworks: [],
+    submittedIdeas: [],
+    siteTitles: DEFAULT_SITE_TITLES,
+    announcement: 'Hi',
+    announcementHistory: [],
+  };
+  const merged = mergeAquariumPayloadWithRemote(
+    basePayload,
+    { ...basePayload, webMusic: [] },
+    { ...createEmptyPendingSyncState(), playlistDirty: true }
+  );
+  assert.deepEqual(merged.webMusic, []);
+});
+
+

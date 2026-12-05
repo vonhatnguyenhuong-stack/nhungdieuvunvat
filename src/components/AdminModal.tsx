@@ -45,6 +45,7 @@ import {
   validateRoleplayScenarioInput,
   validateCharacterNoteInput,
   validatePartnerProfile,
+  isAllowedRasterImageFile,
 } from '../utils/logic';
 import { DEFAULT_SITE_TITLES, SITE_TITLE_GROUPS } from '../utils/titles';
 import { CloudSyncStatus, getSyncStatusLabel } from '../utils/cloudSync';
@@ -91,7 +92,10 @@ interface AdminModalProps {
   onUpdatePartner: (id: string, updates: Partial<Omit<PartnerProfile, 'id'>>) => void;
   artworks: Artwork[];
   onApproveArtwork: (id: string) => void;
-  onDeleteArtwork: (id: string) => void;
+  onDeleteArtwork: (
+    id: string,
+    credentials?: { artistName?: string; passcode?: string }
+  ) => Promise<{ ok: boolean; error?: string } | void> | { ok: boolean; error?: string } | void;
   connectLinks: ConnectLinks;
   onUpdateConnectLinks: (links: ConnectLinks) => void;
   submittedIdeas: IdeaSubmission[];
@@ -107,11 +111,13 @@ interface AdminModalProps {
   onExportBackup: () => void;
   onImportBackup: (jsonText: string) => { ok: boolean; error?: string };
   onRestoreDefaultPlaylist?: () => void;
-  firebaseUserEmail?: string | null;
-  isFirebaseAdmin?: boolean;
-  onFirebaseSignIn?: () => Promise<void>;
-  onFirebaseSignOut?: () => Promise<void>;
-  firebaseAuthError?: string | null;
+  cloudUserEmail?: string | null;
+  isCloudAdmin?: boolean;
+  isCloudConfigured?: boolean;
+  defaultAdminEmail?: string;
+  onCloudSignIn?: (email: string, password: string) => Promise<void>;
+  onCloudSignOut?: () => Promise<void>;
+  cloudAuthError?: string | null;
 }
 
 export const AdminModal: React.FC<AdminModalProps> = ({
@@ -158,17 +164,24 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   onExportBackup,
   onImportBackup,
   onRestoreDefaultPlaylist,
-  firebaseUserEmail,
-  isFirebaseAdmin,
-  onFirebaseSignIn,
-  onFirebaseSignOut,
-  firebaseAuthError,
+  cloudUserEmail,
+  isCloudAdmin,
+  isCloudConfigured = false,
+  defaultAdminEmail = 'vonhatnguyenhuong@gmail.com',
+  onCloudSignIn,
+  onCloudSignOut,
+  cloudAuthError,
 }) => {
   const [passwordInput, setPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [cloudEmailInput, setCloudEmailInput] = useState(defaultAdminEmail);
+  const [cloudPasswordInput, setCloudPasswordInput] = useState('');
+  const [showCloudPassword, setShowCloudPassword] = useState(false);
+  const [isCloudSigningIn, setIsCloudSigningIn] = useState(false);
   const [loginFormNonce, setLoginFormNonce] = useState(0);
   const passwordInputRef = useRef<HTMLInputElement>(null);
+  const cloudPasswordInputRef = useRef<HTMLInputElement>(null);
   const [activeTab, setActiveTab] = useState<AdminDashboardTab>(initialTab);
 
   // Music search
@@ -217,8 +230,13 @@ export const AdminModal: React.FC<AdminModalProps> = ({
     setPasswordInput('');
     setShowPassword(false);
     setAuthError(null);
+    setCloudPasswordInput('');
+    setShowCloudPassword(false);
     if (passwordInputRef.current) {
       passwordInputRef.current.value = '';
+    }
+    if (cloudPasswordInputRef.current) {
+      cloudPasswordInputRef.current.value = '';
     }
     setLoginFormNonce((n) => n + 1);
   };
@@ -230,9 +248,10 @@ export const AdminModal: React.FC<AdminModalProps> = ({
       setTitlesSavedNotice(null);
       setSyncNotice(null);
       setPartnerFeedback(null);
+      setCloudEmailInput((prev) => prev || defaultAdminEmail);
     }
     clearAdminPasswordState();
-  }, [isOpen, initialTab, isAdminLoggedIn]);
+  }, [isOpen, initialTab, isAdminLoggedIn, defaultAdminEmail]);
 
   useEffect(() => {
     if (isOpen) {
@@ -270,6 +289,22 @@ export const AdminModal: React.FC<AdminModalProps> = ({
       onLoginSuccess();
     } else {
       setAuthError('Mật khẩu chưa đúng rồi, thử lại nhé!');
+    }
+  };
+
+  const handleCloudLoginSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!onCloudSignIn || isCloudSigningIn) return;
+    setIsCloudSigningIn(true);
+    try {
+      await onCloudSignIn(cloudEmailInput, cloudPasswordInput);
+      setCloudPasswordInput('');
+      setShowCloudPassword(false);
+      if (cloudPasswordInputRef.current) {
+        cloudPasswordInputRef.current.value = '';
+      }
+    } finally {
+      setIsCloudSigningIn(false);
     }
   };
 
@@ -337,19 +372,22 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   const handleNoteImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setNoteFeedback('Vui lòng chọn tệp hình ảnh hợp lệ (JPG, PNG, WebP...).');
+    if (!isAllowedRasterImageFile(file)) {
+      setNoteFeedback('Vui lòng chọn tệp hình ảnh hợp lệ (JPG, PNG, WebP, GIF; không hỗ trợ SVG).');
       return;
     }
     try {
       const optimized = await compressImageFileToDataUrl(file, {
         maxDimension: 1200,
         quality: 0.84,
+        maxDataUrlLength: 550_000,
       });
       setNoteImageUrl(optimized);
       setNoteFeedback(null);
-    } catch {
-      setNoteFeedback('Không thể xử lý ảnh này, vui lòng thử ảnh khác.');
+    } catch (err) {
+      setNoteFeedback(
+        err instanceof Error ? err.message : 'Không thể xử lý ảnh này, vui lòng thử ảnh khác.'
+      );
     }
   };
 
@@ -376,7 +414,11 @@ export const AdminModal: React.FC<AdminModalProps> = ({
         content: noteContent.trim(),
         imageUrl: cleanImage,
       });
-      setNoteFeedback('Đã cập nhật & đồng bộ bài viết Sth about char!');
+      setNoteFeedback(
+        isCloudAdmin
+          ? 'Đã cập nhật & gửi lên Firebase Cloud!'
+          : 'Đã cập nhật trên máy (chế độ 527 — cần Đăng nhập Admin Firebase để đồng bộ Cloud)!'
+      );
     } else {
       onAddNote({
         characterId: charId,
@@ -385,7 +427,11 @@ export const AdminModal: React.FC<AdminModalProps> = ({
         content: noteContent.trim(),
         imageUrl: cleanImage,
       });
-      setNoteFeedback('Đã thêm & đồng bộ bài viết mới vào Sth about char!');
+      setNoteFeedback(
+        isCloudAdmin
+          ? 'Đã thêm bài viết mới & gửi lên Firebase Cloud!'
+          : 'Đã lưu trên máy (chế độ 527 — cần Đăng nhập Admin Firebase để đồng bộ Cloud)!'
+      );
     }
 
     setEditingNoteId(null);
@@ -424,10 +470,10 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   ) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
+    if (!isAllowedRasterImageFile(file)) {
       setPartnerFeedback({
         type: 'error',
-        text: 'Vui lòng chọn tệp ảnh hợp lệ (JPG, PNG, WebP...).',
+        text: 'Vui lòng chọn tệp ảnh hợp lệ (JPG, PNG, WebP, GIF; không hỗ trợ SVG).',
       });
       return;
     }
@@ -435,13 +481,14 @@ export const AdminModal: React.FC<AdminModalProps> = ({
       const optimized = await compressImageFileToDataUrl(file, {
         maxDimension: 600,
         quality: 0.85,
+        maxDataUrlLength: 380_000,
       });
       handlePartnerDraftChange(partnerId, 'avatarUrl', optimized);
       setPartnerFeedback(null);
-    } catch {
+    } catch (err) {
       setPartnerFeedback({
         type: 'error',
-        text: 'Không thể xử lý ảnh avatar, vui lòng thử ảnh khác.',
+        text: err instanceof Error ? err.message : 'Không thể xử lý ảnh avatar, vui lòng thử ảnh khác.',
       });
     }
   };
@@ -468,7 +515,12 @@ export const AdminModal: React.FC<AdminModalProps> = ({
       facebookUrl: (draft.facebookUrl || '').trim(),
       discordUrl: nextDiscordUrl,
     });
-    setPartnerFeedback({ type: 'success', text: `Đã lưu & đồng bộ ${draft.name.trim()}!` });
+    setPartnerFeedback({
+      type: 'success',
+      text: isCloudAdmin
+        ? `Đã lưu ${draft.name.trim()} & gửi lên Firebase Cloud!`
+        : `Đã lưu ${draft.name.trim()} trên máy (chế độ 527 — cần Đăng nhập Admin Firebase để đồng bộ Cloud)!`,
+    });
     setTimeout(() => setPartnerFeedback(null), 2600);
   };
 
@@ -502,7 +554,11 @@ export const AdminModal: React.FC<AdminModalProps> = ({
       }
     });
     onUpdateSiteTitles(cleaned);
-    setTitlesSavedNotice('Đã lưu & đồng bộ toàn bộ tiêu đề web!');
+    setTitlesSavedNotice(
+      isCloudAdmin
+        ? 'Đã lưu & gửi toàn bộ tiêu đề web lên Firebase Cloud!'
+        : 'Đã lưu tiêu đề web trên máy (chế độ 527 — cần Đăng nhập Admin Firebase để đồng bộ Cloud)!'
+    );
     setTimeout(() => setTitlesSavedNotice(null), 2600);
   };
 
@@ -571,8 +627,8 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                     setHeaderSyncNotice(
                       ok
                         ? 'Đã đồng bộ thành công!'
-                        : !isFirebaseAdmin
-                        ? 'Cần Đăng nhập Google Admin (Firebase) để đồng bộ lên Cloud giữa các thiết bị!'
+                        : !isCloudAdmin
+                        ? 'Cần Đăng nhập Admin Firebase (Email + Mật khẩu) để đồng bộ lên Cloud giữa các thiết bị!'
                         : 'Lưu lên Cloud chưa thành công — toàn bộ thay đổi đang được giữ an toàn trong localStorage.'
                     );
                     setTimeout(() => setHeaderSyncNotice(null), 4200);
@@ -605,89 +661,157 @@ export const AdminModal: React.FC<AdminModalProps> = ({
 
         {/* Body */}
         {!isAdminLoggedIn ? (
-          <form
-            key={`admin-login-form-${loginFormNonce}`}
-            onSubmit={handleLogin}
-            autoComplete="off"
-            className="space-y-4 py-2 px-1"
-          >
-            <p className="text-xs font-handwriting text-center text-[#7A4B3A] leading-relaxed">
-              Nhập mật khẩu quản trị để mở khóa chỉnh sửa trên thiết bị này, hoặc đăng nhập Google Admin bên dưới để lưu Cloud Firestore &amp; đồng bộ mọi thiết bị.
-            </p>
-
-            {authError && (
-              <div className="p-3 rounded-2xl bg-[#FFE3EC] text-[#C93638] text-xs font-body font-bold flex items-center gap-2 lineless-card">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{authError}</span>
-              </div>
-            )}
-
-            <div>
-              <label
-                htmlFor={`admin_passcode_${loginFormNonce}`}
-                className="block text-xs font-body font-bold mb-1.5 text-[#5C3A2E]"
-              >
-                Mật khẩu Admin
-              </label>
-              <div className="relative">
-                <input
-                  ref={passwordInputRef}
-                  key={`admin-password-input-${loginFormNonce}`}
-                  id={`admin_passcode_${loginFormNonce}`}
-                  name={`admin_passcode_${loginFormNonce}`}
-                  type={showPassword ? 'text' : 'password'}
-                  value={passwordInput}
-                  onChange={(e) => setPasswordInput(e.target.value)}
-                  placeholder="••••••"
-                  autoComplete="new-password"
-                  data-lpignore="true"
-                  data-1p-ignore="true"
-                  data-bwignore="true"
-                  data-form-type="other"
-                  spellCheck={false}
-                  autoFocus
-                  className="w-full pl-4 pr-10 py-2.5 rounded-2xl bg-[#FFFDF9] text-xs font-body text-[#5C3A2E] outline-none lineless-btn focus:ring-2 focus:ring-[#8ECAE6]"
-                />
-                <button
-                  type="button"
-                  aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[#7A4B3A] hover:text-[#5C3A2E] cursor-pointer"
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              className="w-full min-h-[44px] py-2.5 rounded-2xl bg-[#A8E6CF] hover:bg-[#8CE0C3] text-[#5C3A2E] text-xs font-display font-extrabold flex items-center justify-center gap-2 transition-colors cursor-pointer lineless-btn"
+          <div className="space-y-4 py-2 px-1 max-h-[75vh] overflow-y-auto">
+            <form
+              key={`admin-login-form-${loginFormNonce}`}
+              onSubmit={handleLogin}
+              autoComplete="off"
+              className="space-y-3"
             >
-              <Lock className="w-4 h-4" />
-              <span>Mở khóa quyền Admin</span>
-            </button>
+              <p className="text-xs font-handwriting text-center text-[#7A4B3A] leading-relaxed">
+                Nhập mật mã cục bộ để mở khóa giao diện chỉnh sửa trên máy này, hoặc đăng nhập tài khoản Admin Firebase (Email + Mật khẩu) bên dưới để lưu Cloud Firestore &amp; đồng bộ mọi thiết bị.
+              </p>
 
-            {onFirebaseSignIn && (
-              <div className="pt-2 border-t border-[#DDF1FA] space-y-2">
+              {authError && (
+                <div className="p-3 rounded-2xl bg-[#FFE3EC] text-[#C93638] text-xs font-body font-bold flex items-center gap-2 lineless-card">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{authError}</span>
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor={`admin_passcode_${loginFormNonce}`}
+                  className="block text-xs font-body font-bold mb-1.5 text-[#5C3A2E]"
+                >
+                  Mật mã mở khóa giao diện (Local UI)
+                </label>
+                <div className="relative">
+                  <input
+                    ref={passwordInputRef}
+                    key={`admin-password-input-${loginFormNonce}`}
+                    id={`admin_passcode_${loginFormNonce}`}
+                    name={`admin_passcode_${loginFormNonce}`}
+                    type={showPassword ? 'text' : 'password'}
+                    value={passwordInput}
+                    onChange={(e) => setPasswordInput(e.target.value)}
+                    placeholder="••••••"
+                    autoComplete="new-password"
+                    data-lpignore="true"
+                    data-1p-ignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                    spellCheck={false}
+                    autoFocus
+                    className="w-full pl-4 pr-10 py-2.5 rounded-2xl bg-[#FFFDF9] text-xs font-body text-[#5C3A2E] outline-none lineless-btn focus:ring-2 focus:ring-[#8ECAE6]"
+                  />
+                  <button
+                    type="button"
+                    aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                    onClick={() => setShowPassword(!showPassword)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[#7A4B3A] hover:text-[#5C3A2E] cursor-pointer"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                className="w-full min-h-[44px] py-2.5 rounded-2xl bg-[#A8E6CF] hover:bg-[#8CE0C3] text-[#5C3A2E] text-xs font-display font-extrabold flex items-center justify-center gap-2 transition-colors cursor-pointer lineless-btn"
+              >
+                <Lock className="w-4 h-4" />
+                <span>Mở khóa quyền Admin</span>
+              </button>
+            </form>
+
+            {onCloudSignIn && (
+              <form
+                key={`firebase-login-form-${loginFormNonce}`}
+                onSubmit={(e) => void handleCloudLoginSubmit(e)}
+                autoComplete="off"
+                className="pt-3 border-t border-[#DDF1FA] space-y-2.5"
+              >
+                <div className="text-[11px] font-display font-extrabold text-center text-[#5C3A2E] flex items-center justify-center gap-1.5">
+                  <Cloud className="w-3.5 h-3.5 text-[#367ADF]" />
+                  <span>Đăng nhập Firebase Cloud (Email + Mật khẩu)</span>
+                </div>
                 <p className="text-[11px] font-body text-center text-[#7A4B3A]">
-                  Để lưu lên Firebase Cloud và đồng bộ sang các thiết bị khác (đặc biệt trên Vercel), hãy đăng nhập tài khoản Google Admin:
+                  Chỉ tài khoản Admin đã xác thực mới có quyền ghi dữ liệu lên Cloud Firestore.
                 </p>
-                {firebaseAuthError && (
+                {cloudAuthError && (
                   <div className="p-2.5 rounded-xl bg-[#FFE3EC] text-[#C93638] text-[11px] font-body font-bold text-center">
-                    {firebaseAuthError}
+                    {cloudAuthError}
                   </div>
                 )}
+                {!isCloudConfigured && (
+                  <div className="p-2 rounded-xl bg-[#FFF3CC] text-[#7A4B3A] text-[11px] font-body text-center">
+                    Chưa có cấu hình Firebase — tạm lưu cục bộ trên máy.
+                  </div>
+                )}
+                <div>
+                  <label
+                    htmlFor={`firebase_email_${loginFormNonce}`}
+                    className="block text-[11px] font-body font-bold mb-1 text-[#5C3A2E]"
+                  >
+                    Email Admin
+                  </label>
+                  <input
+                    id={`firebase_email_${loginFormNonce}`}
+                    type="email"
+                    value={cloudEmailInput}
+                    onChange={(e) => setCloudEmailInput(e.target.value)}
+                    placeholder={defaultAdminEmail}
+                    autoComplete="username"
+                    required
+                    className="w-full px-3.5 py-2 rounded-2xl bg-[#FFFDF9] text-xs font-body text-[#5C3A2E] outline-none lineless-btn focus:ring-2 focus:ring-[#8ECAE6]"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor={`firebase_password_${loginFormNonce}`}
+                    className="block text-[11px] font-body font-bold mb-1 text-[#5C3A2E]"
+                  >
+                    Mật khẩu Firebase
+                  </label>
+                  <div className="relative">
+                    <input
+                      ref={cloudPasswordInputRef}
+                      id={`firebase_password_${loginFormNonce}`}
+                      name={`firebase_password_${loginFormNonce}`}
+                      type={showCloudPassword ? 'text' : 'password'}
+                      value={cloudPasswordInput}
+                      onChange={(e) => setCloudPasswordInput(e.target.value)}
+                      placeholder="Nhập mật khẩu tài khoản Firebase..."
+                      autoComplete="new-password"
+                      data-lpignore="true"
+                      required
+                      className="w-full pl-3.5 pr-10 py-2 rounded-2xl bg-[#FFFDF9] text-xs font-body text-[#5C3A2E] outline-none lineless-btn focus:ring-2 focus:ring-[#8ECAE6]"
+                    />
+                    <button
+                      type="button"
+                      aria-label={showCloudPassword ? 'Ẩn mật khẩu Firebase' : 'Hiện mật khẩu Firebase'}
+                      onClick={() => setShowCloudPassword((prev) => !prev)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-[#7A4B3A] hover:text-[#5C3A2E] cursor-pointer"
+                    >
+                      {showCloudPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
                 <button
-                  type="button"
-                  onClick={() => void onFirebaseSignIn()}
-                  className="w-full min-h-[44px] py-2.5 rounded-2xl bg-[#DDF1FA] hover:bg-[#BCE3F7] text-[#5C3A2E] text-xs font-display font-extrabold flex items-center justify-center gap-2 transition-colors cursor-pointer lineless-btn"
+                  type="submit"
+                  disabled={isCloudSigningIn || !isCloudConfigured}
+                  data-testid="firebase-modal-login-btn"
+                  className="w-full min-h-[44px] py-2.5 rounded-2xl bg-[#DDF1FA] hover:bg-[#BCE3F7] disabled:opacity-60 text-[#5C3A2E] text-xs font-display font-extrabold flex items-center justify-center gap-2 transition-colors cursor-pointer lineless-btn"
                 >
                   <Cloud className="w-4 h-4 text-[#367ADF]" />
-                  <span>Đăng nhập Google (Firebase)</span>
+                  <span>
+                    {isCloudSigningIn ? 'Đang đăng nhập Firebase...' : 'Đăng nhập Admin Firebase'}
+                  </span>
                 </button>
-              </div>
+              </form>
             )}
-          </form>
+          </div>
         ) : (
           <div className="flex-1 flex flex-col min-h-0 space-y-3 overflow-hidden">
             {/* Admin Section Tabs */}
@@ -725,7 +849,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                           <span>Đồng Bộ Dữ Liệu Đa Thiết Bị (Điện Thoại &amp; Máy Tính)</span>
                         </div>
                         <p className="text-[11px] font-body text-[#7A4B3A] mt-1">
-                          Tự động lưu đồng thời lên máy chủ chung ({syncStatus.endpoint}) khi Admin lưu hoặc đăng xuất, và luôn dự phòng an toàn trong localStorage trên máy này. Khi mở trên thiết bị khác, dữ liệu mới nhất sẽ tự động được kéo về.
+                          Tự động lưu đồng thời lên Firebase Cloud Firestore ({syncStatus.endpoint}) khi Admin lưu hoặc đăng xuất, và luôn dự phòng an toàn trong localStorage trên máy này. Khi mở trên thiết bị khác, dữ liệu mới nhất sẽ tự động được kéo về.
                         </p>
                       </div>
                       <span
@@ -767,7 +891,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                           const ok = await onPullFromCloud();
                           setSyncNotice(
                             ok
-                              ? 'Đã đồng bộ thành công! (Ưu tiên kéo & hợp nhất an toàn từ Firestore)'
+                              ? 'Đã đồng bộ thành công! (Ưu tiên kéo & hợp nhất an toàn từ Firebase Cloud Firestore)'
                               : 'Chưa có bản lưu mới hơn trên Cloud — đang giữ an toàn dữ liệu trên máy.'
                           );
                         }}
@@ -792,9 +916,9 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                           const ok = await (onSaveAndSync ? onSaveAndSync() : onPushToCloud());
                           setSyncNotice(
                             ok
-                              ? 'Đã đồng bộ thành công! Dữ liệu đã được hợp nhất an toàn với Firestore.'
-                              : !isFirebaseAdmin
-                              ? 'Cần Đăng nhập Google Admin (Firebase) để đồng bộ lên Cloud giữa các thiết bị! Toàn bộ thay đổi hiện đang được giữ an toàn trong localStorage.'
+                              ? 'Đã đồng bộ thành công! Dữ liệu đã được hợp nhất an toàn lên Firebase Cloud Firestore.'
+                              : !isCloudAdmin
+                              ? 'Cần Đăng nhập Admin Firebase (Email + Mật khẩu) để đồng bộ lên Cloud giữa các thiết bị! Toàn bộ thay đổi hiện đang được giữ an toàn trong localStorage.'
                               : 'Lưu lên Cloud chưa thành công — toàn bộ thay đổi đang được giữ an toàn trong localStorage.'
                           );
                         }}
@@ -809,14 +933,18 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                       <div
                         data-testid="admin-sync-notice"
                         className={`px-3.5 py-2 rounded-2xl text-xs font-body font-bold flex items-center gap-2 ${
-                          syncNotice.includes('Cần Đăng nhập') || syncNotice.includes('chưa thành công')
+                          syncNotice.includes('Cần Đăng nhập') ||
+                          syncNotice.includes('chưa thành công') ||
+                          syncNotice.includes('Lỗi')
                             ? 'bg-[#FFE3EC] text-[#C93638]'
                             : 'bg-[#FFFDF9] text-[#2B6E53]'
                         }`}
                       >
                         {syncStatus.state === 'syncing' ? (
                           <RefreshCw className="w-4 h-4 animate-spin shrink-0 text-[#367ADF]" />
-                        ) : syncNotice.includes('Cần Đăng nhập') || syncNotice.includes('chưa thành công') ? (
+                        ) : syncNotice.includes('Cần Đăng nhập') ||
+                          syncNotice.includes('chưa thành công') ||
+                          syncNotice.includes('Lỗi') ? (
                           <AlertCircle className="w-4 h-4 shrink-0" />
                         ) : (
                           <Check className="w-4 h-4 shrink-0" />
@@ -826,44 +954,94 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                     )}
                   </div>
 
-                  {/* Firebase Cloud Firestore & Google Auth Panel */}
-                  <div className="p-4 rounded-[22px] bg-[#FFF2D6]/75 space-y-2.5 lineless-card">
+                  {/* Firebase Cloud Firestore & Email+Password Auth Panel */}
+                  <div className="p-4 rounded-[22px] bg-[#FFF2D6]/75 space-y-3 lineless-card">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <div>
                         <div className="text-xs font-display font-extrabold text-[#5C3A2E] flex items-center gap-1.5">
                           <ShieldCheck className="w-4 h-4 text-[#E07B39]" />
-                          <span>Firebase Cloud Firestore &amp; Tài Khoản Google</span>
+                          <span>Firebase Cloud Firestore &amp; Tài Khoản Admin</span>
                         </div>
                         <p className="text-[11px] font-body text-[#7A4B3A] mt-0.5">
-                          {firebaseUserEmail
-                            ? `Đang kết nối Google: ${firebaseUserEmail} (${isFirebaseAdmin ? 'Quyền Admin Firebase ✓ · Mọi thay đổi lưu thẳng Firestore' : 'Thành viên'})`
-                            : 'Bạn đang đăng nhập bằng mã cục bộ. Hãy liên kết Google Admin để mỗi lần thêm/sửa nhân vật hoặc đổi cài đặt đều ghi thẳng lên Firestore và tự đồng bộ đa thiết bị (thay đổi trước đó vẫn được giữ chờ để hợp nhất khi liên kết).'}
+                          {cloudUserEmail
+                            ? `Đang kết nối Firebase: ${cloudUserEmail} (${isCloudAdmin ? 'Quyền Admin Firebase ✓ · Mọi thay đổi lưu thẳng Firestore' : 'Chưa có quyền Admin'})`
+                            : 'Bạn đang dùng mật mã mở khóa giao diện cục bộ (527). Hãy đăng nhập Email + Mật khẩu Firebase Admin để mọi thay đổi được phép ghi thẳng lên Cloud Firestore và tự đồng bộ đa thiết bị.'}
                         </p>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        {firebaseUserEmail && onFirebaseSignOut ? (
-                          <button
-                            type="button"
-                            onClick={() => void onFirebaseSignOut()}
-                            className="min-h-[44px] sm:min-h-0 px-3.5 py-2 rounded-xl bg-[#FFFDF9] hover:bg-[#FFE3EC] text-[#5C3A2E] text-xs font-display font-bold cursor-pointer lineless-btn"
-                          >
-                            Đăng xuất Google
-                          </button>
-                        ) : onFirebaseSignIn ? (
-                          <button
-                            type="button"
-                            onClick={() => void onFirebaseSignIn()}
-                            className="min-h-[44px] sm:min-h-0 px-3.5 py-2 rounded-xl bg-[#9EC5FE] hover:bg-[#7FB3FE] text-[#5C3A2E] text-xs font-display font-bold flex items-center gap-1.5 cursor-pointer lineless-btn"
-                          >
-                            <Cloud className="w-3.5 h-3.5" />
-                            <span>Liên kết Google (Firebase)</span>
-                          </button>
-                        ) : null}
-                      </div>
+                      {cloudUserEmail && onCloudSignOut && (
+                        <button
+                          type="button"
+                          onClick={() => void onCloudSignOut()}
+                          className="min-h-[44px] sm:min-h-0 px-3.5 py-2 rounded-xl bg-[#FFFDF9] hover:bg-[#FFE3EC] text-[#5C3A2E] text-xs font-display font-bold cursor-pointer lineless-btn shrink-0"
+                        >
+                          Đăng xuất Firebase
+                        </button>
+                      )}
                     </div>
-                    {firebaseAuthError && (
+
+                    {!cloudUserEmail && onCloudSignIn && (
+                      <form
+                        key={`sync-tab-firebase-form-${loginFormNonce}`}
+                        onSubmit={(e) => void handleCloudLoginSubmit(e)}
+                        autoComplete="off"
+                        className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end pt-1"
+                      >
+                        <div className="sm:col-span-5">
+                          <label className="block text-[11px] font-body font-bold mb-1 text-[#5C3A2E]">
+                            Email Admin Firebase
+                          </label>
+                          <input
+                            type="email"
+                            value={cloudEmailInput}
+                            onChange={(e) => setCloudEmailInput(e.target.value)}
+                            placeholder={defaultAdminEmail}
+                            autoComplete="username"
+                            required
+                            className="w-full px-3 py-2 rounded-xl bg-[#FFFDF9] text-xs font-body text-[#5C3A2E] outline-none focus:ring-2 focus:ring-[#8ECAE6]"
+                          />
+                        </div>
+                        <div className="sm:col-span-4">
+                          <label className="block text-[11px] font-body font-bold mb-1 text-[#5C3A2E]">
+                            Mật khẩu Firebase
+                          </label>
+                          <div className="relative">
+                            <input
+                              ref={cloudPasswordInputRef}
+                              type={showCloudPassword ? 'text' : 'password'}
+                              value={cloudPasswordInput}
+                              onChange={(e) => setCloudPasswordInput(e.target.value)}
+                              placeholder="••••••••"
+                              autoComplete="new-password"
+                              required
+                              className="w-full pl-3 pr-8 py-2 rounded-xl bg-[#FFFDF9] text-xs font-body text-[#5C3A2E] outline-none focus:ring-2 focus:ring-[#8ECAE6]"
+                            />
+                            <button
+                              type="button"
+                              aria-label={showCloudPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                              onClick={() => setShowCloudPassword((prev) => !prev)}
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#7A4B3A] hover:text-[#5C3A2E] cursor-pointer"
+                            >
+                              {showCloudPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                            </button>
+                          </div>
+                        </div>
+                        <div className="sm:col-span-3">
+                          <button
+                            type="submit"
+                            disabled={isCloudSigningIn || !isCloudConfigured}
+                            data-testid="sync-tab-firebase-login-btn"
+                            className="w-full min-h-[38px] px-3 py-2 rounded-xl bg-[#9EC5FE] hover:bg-[#7FB3FE] disabled:opacity-60 text-[#5C3A2E] text-xs font-display font-bold flex items-center justify-center gap-1.5 cursor-pointer lineless-btn"
+                          >
+                            <Cloud className="w-3.5 h-3.5 shrink-0" />
+                            <span>{isCloudSigningIn ? 'Đang đăng nhập...' : 'Đăng nhập Cloud'}</span>
+                          </button>
+                        </div>
+                      </form>
+                    )}
+
+                    {cloudAuthError && (
                       <div className="px-3 py-2 rounded-xl bg-[#FFE3EC] text-[#C93638] text-[11px] font-body font-bold">
-                        {firebaseAuthError}
+                        {cloudAuthError}
                       </div>
                     )}
                   </div>
@@ -1216,17 +1394,17 @@ export const AdminModal: React.FC<AdminModalProps> = ({
 
                   {/* Character List & Add/Delete */}
                   <div className="space-y-2">
-                    {!isFirebaseAdmin && onFirebaseSignIn && (
+                    {!isCloudAdmin && (
                       <div className="px-3.5 py-2.5 rounded-2xl bg-[#FFF2D6] text-[#5C3A2E] text-[11px] font-body flex flex-wrap items-center justify-between gap-2 lineless-card">
                         <span>
-                          Lưu ý: Chưa liên kết Google Admin — nhân vật mới đang xếp hàng chờ và sẽ tự đồng bộ lên Firestore ngay khi liên kết.
+                          Lưu ý: Chưa đăng nhập Admin Firebase — nhân vật mới đang xếp hàng chờ cục bộ và sẽ tự đồng bộ lên Cloud Firestore ngay khi đăng nhập tài khoản Admin.
                         </span>
                         <button
                           type="button"
-                          onClick={() => void onFirebaseSignIn()}
+                          onClick={() => setActiveTab('sync')}
                           className="px-3 py-1.5 rounded-xl bg-[#9EC5FE] hover:bg-[#7FB3FE] text-[#5C3A2E] text-[11px] font-display font-bold cursor-pointer lineless-btn shrink-0"
                         >
-                          Liên kết Google (Firebase)
+                          Đăng nhập Admin Firebase
                         </button>
                       </div>
                     )}

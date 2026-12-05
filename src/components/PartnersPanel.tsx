@@ -9,7 +9,7 @@ import {
   CheckCircle,
 } from 'lucide-react';
 import { PartnerProfile, SiteTitles } from '../types';
-import { validatePartnerProfile } from '../utils/logic';
+import { validatePartnerProfile, isAllowedRasterImageFile } from '../utils/logic';
 import { DEFAULT_SITE_TITLES, formatCountText, formatTemplate } from '../utils/titles';
 import { compressImageFileToDataUrl } from '../utils/image';
 import { EditableTitle } from './EditableTitle';
@@ -17,6 +17,7 @@ import { EditableTitle } from './EditableTitle';
 interface PartnersPanelProps {
   partners: PartnerProfile[];
   isAdminLoggedIn: boolean;
+  isCloudAdmin?: boolean;
   onUpdatePartner: (
     id: string,
     updates: Partial<Omit<PartnerProfile, 'id'>>
@@ -35,6 +36,7 @@ const PARTNER_CARD_ACCENTS = [
 export const PartnersPanel: React.FC<PartnersPanelProps> = ({
   partners,
   isAdminLoggedIn,
+  isCloudAdmin = false,
   onUpdatePartner,
   titles = DEFAULT_SITE_TITLES,
   isEditMode = false,
@@ -65,19 +67,23 @@ export const PartnersPanel: React.FC<PartnersPanelProps> = ({
   const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setFeedback({ type: 'error', text: 'Vui lòng chọn tệp hình ảnh (JPG, PNG, WebP...).' });
+    if (!isAllowedRasterImageFile(file)) {
+      setFeedback({ type: 'error', text: 'Vui lòng chọn tệp hình ảnh hợp lệ (JPG, PNG, WebP, GIF; không hỗ trợ SVG).' });
       return;
     }
     try {
       const optimized = await compressImageFileToDataUrl(file, {
         maxDimension: 600,
         quality: 0.85,
+        maxDataUrlLength: 380_000,
       });
       setDraftAvatar(optimized);
       setFeedback(null);
-    } catch {
-      setFeedback({ type: 'error', text: 'Không thể xử lý ảnh avatar, vui lòng thử ảnh khác.' });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Không thể xử lý ảnh avatar, vui lòng thử ảnh khác.',
+      });
     }
   };
 
@@ -102,7 +108,12 @@ export const PartnersPanel: React.FC<PartnersPanelProps> = ({
       discordUrl: nextDiscord,
     });
     setEditingId(null);
-    setFeedback({ type: 'success', text: 'Đã lưu thông tin Partner!' });
+    setFeedback({
+      type: 'success',
+      text: isCloudAdmin
+        ? 'Đã lưu thông tin Partner & gửi lên Firebase Cloud!'
+        : 'Đã lưu trên máy (chế độ 527 — cần Đăng nhập Admin Firebase để đồng bộ Cloud)!',
+    });
     setTimeout(() => setFeedback(null), 2800);
   };
 
